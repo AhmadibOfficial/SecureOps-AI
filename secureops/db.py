@@ -1,0 +1,155 @@
+"""SQLite persistence with tenant isolation implemented in every query."""
+import re
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+
+
+class Database:
+    def __init__(self, path: str):
+        self.path = path
+        Path(path).parent.mkdir(parents=True, exist_ok=True)
+        with self.connection() as db:
+            db.executescript("""
+                CREATE TABLE IF NOT EXISTS documents (
+                    id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL,
+                    title TEXT NOT NULL, created_at INTEGER NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chunks (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT, doc_id TEXT NOT NULL REFERENCES documents(id),
+                    tenant_id TEXT NOT NULL, content TEXT NOT NULL
+                );
+                CREATE VIRTUAL TABLE IF NOT EXISTS chunks_fts USING fts5(content);
+                CREATE TABLE IF NOT EXISTS memories (
+                    tenant_id TEXT NOT NULL, user_id TEXT NOT NULL, key TEXT NOT NULL,
+                    value TEXT NOT NULL, expires_at INTEGER NOT NULL,
+                    PRIMARY KEY (tenant_id, user_id, key)
+                );
+                CREATE TABLE IF NOT EXISTS audit (
+                    id TEXT PRIMARY KEY, at INTEGER NOT NULL, tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_docs_tenant ON documents(tenant_id);
+                CREATE INDEX IF NOT EXISTS idx_chunks_tenant ON chunks(tenant_id);
+            """)
+
+    @contextmanager
+    def connection(self):
+        con = sqlite3.connect(self.path, timeout=5)
+        con.row_factory = sqlite3.Row
+        con.execute("PRAGMA foreign_keys=ON")
+        con.execute("PRAGMA busy_timeout=5000")
+        try:
+            yield con
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+    @staticmethod
+    def chunk_text(text: str, size: int = 900, overlap: int = 100) -> list[str]:
+        text = " ".join(text.split())
+        if not text:
+            return []
+        result = []
+        start = 0
+        while start < len(text):
+            end = min(len(text), start + size)
+            if end < len(text):
+                space = text.rfind(" ", start + size // 2, end)
+                if space > start:
+                    end = space
+            result.append(text[start:end].strip())
+            if end == len(text):
+                break
+            start = max(start + 1, end - overlap)
+        return result
+
+    def ingest(self, tenant: str, title: str, body: str) -> tuple[str, int]:
+        chunks = self.chunk_text(body)
+        if not chunks:
+            raise ValueError("No content")
+        doc_id = str(uuid.uuid4())
+        with self.connection() as con:
+            con.execute("INSERT INTO documents VALUES (?,?,?,?)", (doc_id, tenant, title, int(time.time())))
+            for content in chunks:
+                cursor = con.execute(
+                    "INSERT INTO chunks (doc_id,tenant_id,content) VALUES (?,?,?)",
+                    (doc_id, tenant, content),
+                )
+                con.execute("INSERT INTO chunks_fts(rowid,content) VALUES (?,?)", (cursor.lastrowid, content))
+        return doc_id, len(chunks)
+
+    def search(self, tenant: str, query: str, limit: int = 4) -> list[dict]:
+        terms = re.findall(r"[\w]{2,}", query.lower(), flags=re.UNICODE)[:12]
+        if not terms:
+            return []
+        expression = " OR ".join('"' + t.replace('"', '') + '"' for t in terms)
+        with self.connection() as con:
+            rows = con.execute("""
+                SELECT d.id AS document_id, d.title, c.content, c.id AS chunk_id
+                FROM chunks_fts f
+                JOIN chunks c ON c.id = f.rowid
+                JOIN documents d ON d.id = c.doc_id
+                WHERE chunks_fts MATCH ? AND c.tenant_id = ? AND d.tenant_id = ?
+                ORDER BY bm25(chunks_fts)
+                LIMIT ?
+            """, (expression, tenant, tenant, min(5, max(1, limit)))).fetchall()
+        return [dict(row) for row in rows]
+
+    def documents(self, tenant: str) -> list[dict]:
+        with self.connection() as con:
+            return [dict(row) for row in con.execute(
+                "SELECT id,title,created_at FROM documents WHERE tenant_id=? ORDER BY created_at DESC LIMIT 50",
+                (tenant,),
+            )]
+
+    def remember(self, tenant: str, user: str, key: str, value: str) -> None:
+        with self.connection() as con:
+            existing = con.execute(
+                "SELECT count(*) AS c FROM memories WHERE tenant_id=? AND user_id=? AND expires_at>?",
+                (tenant, user, int(time.time())),
+            ).fetchone()["c"]
+            already = con.execute(
+                "SELECT 1 FROM memories WHERE tenant_id=? AND user_id=? AND key=?",
+                (tenant, user, key),
+            ).fetchone()
+            if existing >= 20 and not already:
+                raise ValueError("Memory limit reached (20)")
+            con.execute("""
+                INSERT INTO memories VALUES (?,?,?,?,?)
+                ON CONFLICT(tenant_id,user_id,key) DO UPDATE SET
+                value=excluded.value, expires_at=excluded.expires_at
+            """, (tenant, user, key, value, int(time.time()) + 30 * 86400))
+
+    def memories(self, tenant: str, user: str, key: str | None = None) -> list[dict]:
+        statement = "SELECT key,value,expires_at FROM memories WHERE tenant_id=? AND user_id=? AND expires_at>?"
+        args = [tenant, user, int(time.time())]
+        if key is not None:
+            statement += " AND key=?"
+            args.append(key)
+        statement += " ORDER BY key LIMIT 20"
+        with self.connection() as con:
+            return [dict(row) for row in con.execute(statement, args)]
+
+    def forget(self, tenant: str, user: str, key: str) -> bool:
+        with self.connection() as con:
+            cursor = con.execute("DELETE FROM memories WHERE tenant_id=? AND user_id=? AND key=?", (tenant, user, key))
+            return cursor.rowcount > 0
+
+    def audit(self, tenant: str, user: str, action: str, outcome: str) -> None:
+        with self.connection() as con:
+            con.execute("INSERT INTO audit VALUES (?,?,?,?,?,?)", (
+                str(uuid.uuid4()), int(time.time()), tenant, user, action, outcome
+            ))
+
+    def audit_events(self, tenant: str, limit: int = 30) -> list[dict]:
+        with self.connection() as con:
+            return [dict(row) for row in con.execute(
+                "SELECT at,user_id,action,outcome FROM audit WHERE tenant_id=? ORDER BY rowid DESC LIMIT ?",
+                (tenant, min(100, limit)),
+            )]
