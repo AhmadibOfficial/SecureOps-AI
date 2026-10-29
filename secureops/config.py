@@ -38,8 +38,8 @@ def validate_mcp_url(url: str) -> None:
                 raise ValueError("MCP endpoint must be loopback only")
         except ValueError as exc:
             raise ValueError("MCP endpoint must be loopback only") from exc
-    if not parsed.path.endswith("/mcp"):
-        raise ValueError("MCP endpoint must end in /mcp")
+    if parsed.path != "/mcp" or parsed.port != 8765:
+        raise ValueError("MCP endpoint must use the approved loopback port 8765 and /mcp path")
 
 
 def load_settings() -> Settings:
