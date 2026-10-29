@@ -1,0 +1,1 @@
+"""SecureOps AI MVP application."""
