@@ -1,0 +1,75 @@
+"""Fail-closed configuration: no default valid API key."""
+from dataclasses import dataclass
+import ipaddress
+import json
+import os
+from urllib.parse import urlsplit
+
+
+@dataclass(frozen=True)
+class Principal:
+    tenant_id: str
+    user_id: str
+    role: str
+
+
+@dataclass(frozen=True)
+class Settings:
+    db_path: str
+    auth_keys: dict[str, Principal]
+    openai_key: str = ""
+    model: str = "gpt-4.1-mini"
+    mcp_url: str = ""
+    environment: str = "development"
+
+
+def validate_mcp_url(url: str) -> None:
+    if not url:
+        return
+    parsed = urlsplit(url)
+    if parsed.scheme != "http" or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        raise ValueError("MCP must be a local HTTP endpoint without credentials or query parameters")
+    host = parsed.hostname
+    if not host:
+        raise ValueError("Invalid MCP host")
+    if host != "localhost":
+        try:
+            if not ipaddress.ip_address(host).is_loopback:
+                raise ValueError("MCP endpoint must be loopback only")
+        except ValueError as exc:
+            raise ValueError("MCP endpoint must be loopback only") from exc
+    if not parsed.path.endswith("/mcp"):
+        raise ValueError("MCP endpoint must end in /mcp")
+
+
+def load_settings() -> Settings:
+    raw = os.getenv("APP_API_KEYS_JSON", "{}")
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        raise ValueError("APP_API_KEYS_JSON must be an object")
+    keys = {}
+    for token, entry in payload.items():
+        if not isinstance(token, str) or len(token) < 24 or token == "REPLACE_WITH_RANDOM_TOKEN":
+            raise ValueError("API keys must be random secrets of at least 24 characters")
+        if not isinstance(entry, dict) or set(entry) != {"tenant_id", "user_id", "role"}:
+            raise ValueError("Each principal needs tenant_id, user_id, role")
+        if entry["role"] not in {"admin", "reader"}:
+            raise ValueError("Only admin or reader roles are supported")
+        for field in ("tenant_id", "user_id"):
+            val = entry[field]
+            if not isinstance(val, str) or not (1 <= len(val) <= 64) or not all(c.isalnum() or c in "_-" for c in val):
+                raise ValueError(f"Invalid {field}")
+        keys[token] = Principal(**entry)
+    mcp = os.getenv("MCP_URL", "").strip()
+    validate_mcp_url(mcp)
+    environment = os.getenv("APP_ENV", "development")
+    if environment == "production" and not keys:
+        raise ValueError("Production requires configured API keys")
+    return Settings(
+        db_path=os.getenv("APP_DB_PATH", "./data/secureops.db"),
+        auth_keys=keys,
+        openai_key=os.getenv("OPENAI_API_KEY", "").strip(),
+        model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
+        mcp_url=mcp,
+        environment=environment,
+    )
