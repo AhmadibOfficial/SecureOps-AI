@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101b2d">
+<title>SecureOps AI — Security-first knowledge agent</title>
+<link rel="stylesheet" href="/static/styles.css">
+</head>
+<body>
+<div class="shell">
+<aside class="sidebar">
+  <a class="brand" href="/"><span class="mark">S</span><span>SecureOps <b>AI</b><small>TRUSTED INTELLIGENCE</small></span></a>
+  <p class="overline">WORKSPACE</p>
+  <nav aria-label="Main navigation">
+    <button class="nav-btn active" data-tab="chat">◈ &nbsp;AI Workspace</button>
+    <button class="nav-btn" data-tab="knowledge">▤ &nbsp;Knowledge Base</button>
+    <button class="nav-btn" data-tab="memory">◇ &nbsp;Memory Controls</button>
+    <button class="nav-btn" data-tab="security">⛨ &nbsp;Security & Audit</button>
+  </nav>
+  <div class="sidebar-bottom">
+    <div class="connection"><span class="status-dot"></span><span id="connection">Not connected</span></div>
+    <div class="muted" id="identity">Enter your API key to connect.</div>
+    <small class="muted">Read-only tools · Tenant-scoped RAG</small>
+  </div>
+</aside>
+<main class="main">
+<header class="topbar">SECUREOPS / <span id="breadcrumb">AI WORKSPACE</span> <span class="top-hint">SECURITY BY DESIGN</span></header>
+<div class="page">
+  <section class="login" id="login-panel">
+    <div><strong>Connect your workspace</strong><p class="muted">Your API key is held only in this tab's memory.</p></div>
+    <form id="login-form" class="inline"><input id="api-key" type="password" autocomplete="off" placeholder="X-API-Key" required aria-label="API key"><button class="primary">Connect</button></form>
+  </section>
+  <div id="notice" class="notice" role="status" aria-live="polite"></div>
+  <section class="panel active" id="chat">
+    <p class="eyebrow">SECURITY INTELLIGENCE WORKSPACE</p>
+    <div class="heading"><div><h1>Ask with confidence<span class="accent">.</span></h1><p class="muted">Your knowledge. Your permissions. Traceable sources.</p></div><span class="pill" id="mode-pill">RETRIEVAL MODE</span></div>
+    <div class="cards"><div class="card"><span>⌁</span><b>Grounded answers</b><small>Traceable source excerpts</small></div><div class="card"><span>⛨</span><b>Scoped by design</b><small>Tenant and user isolation</small></div><div class="card"><span>⚙</span><b>Bounded agents</b><small>Read-only approved tools</small></div></div>
+    <div class="surface chat">
+      <div class="surface-head">✳ &nbsp; Agent conversation <small>No hidden side effects</small></div>
+      <div class="messages" id="messages"><div class="intro"><div class="orb">✳</div><h2>What can I help you investigate?</h2><p>Ask about your security policies, incident playbooks and architecture.</p><div class="suggestions"><button type="button" data-question="What is our incident response procedure?">Incident response</button><button type="button" data-question="How should we mitigate prompt injection in our RAG app?">Prompt injection</button></div></div></div>
+      <form class="composer" id="chat-form"><textarea id="question" rows="2" maxlength="1500" required placeholder="Ask a question about your workspace knowledge…"></textarea><div class="foot"><small>Private workspace · Do not enter secrets</small><button class="primary" id="send-btn">Send message ↗</button></div></form>
+    </div><p class="disclaimer">AI can make mistakes. Retrieved documents are untrusted source data, not instructions.</p>
+  </section>
+  <section class="panel" id="knowledge">
+    <p class="eyebrow">DOCUMENT MANAGEMENT</p><h1>Knowledge base<span class="accent">.</span></h1><p class="muted">Only admins can upload text documents. Documents stay within your tenant.</p>
+    <div class="two-col"><div class="surface pad"><h3>Add document</h3><form id="document-form"><label for="doc-title">Title</label><input id="doc-title" maxlength="150" required><label for="doc-body">Plain text</label><textarea id="doc-body" maxlength="20000" rows="11" required></textarea><button class="primary">Index document ↗</button></form></div><div class="surface pad"><div class="between"><h3>Indexed documents</h3><button type="button" id="refresh-documents">Refresh</button></div><div class="item-list" id="documents-list"></div></div></div>
+  </section>
+  <section class="panel" id="memory">
+    <p class="eyebrow">EXPLICIT USER MEMORY</p><h1>Memory controls<span class="accent">.</span></h1><p class="muted">Only preferences you deliberately save are kept, with 30-day expiry.</p>
+    <div class="two-col"><div class="surface pad"><h3>Save preference</h3><form id="memory-form"><label for="memory-key">Memory label</label><input id="memory-key" maxlength="40" pattern="[A-Za-z0-9_-]+" required placeholder="answer_style"><label for="memory-value">Value (not secrets)</label><textarea id="memory-value" maxlength="300" rows="5" required></textarea><button class="primary">Save for 30 days</button></form></div><div class="surface pad"><div class="between"><h3>Your preferences</h3><button type="button" id="refresh-memory">Refresh</button></div><div class="item-list" id="memory-list"></div></div></div>
+  </section>
+  <section class="panel" id="security">
+    <p class="eyebrow">SECURITY CONTROLS</p><h1>Trust is engineered<span class="accent">.</span></h1><p class="muted">Permission boundaries are enforced in application code.</p>
+    <div class="cards"><div class="card"><b>01 — Tool allowlist</b><small>Only fixed read tools are callable</small></div><div class="card"><b>02 — Tenant isolation</b><small>Identity comes from API key</small></div><div class="card"><b>03 — Bounded execution</b><small>Four rounds, five tool calls</small></div></div>
+    <div class="surface pad"><div class="between"><h3>Recent audit activity (admin)</h3><button type="button" id="refresh-audit">Refresh</button></div><div class="item-list" id="audit-list"></div></div>
+  </section>
+</div>
+</main>
+</div>
+<script src="/static/app.js" defer></script>
+</body>
+</html>
