@@ -1,6 +1,7 @@
 """Bounded Responses API agent with strict tool dispatch and scoped retrieval."""
 import asyncio
 import json
+import re
 from typing import Any
 from .config import Principal, Settings, validate_mcp_url
 from .db import Database
@@ -59,17 +60,36 @@ class Agent:
         if not self.settings.mcp_url:
             return "MCP sidecar not configured"
         validate_mcp_url(self.settings.mcp_url)
+        if topic not in {"prompt_injection", "rag", "mcp", "memory"}:
+            return "MCP guidance unavailable"
         from mcp import Client
-        # Never expose tenant credentials/data to this public-information MCP server.
-        async with Client(self.settings.mcp_url) as client:
-            result = await asyncio.wait_for(client.call_tool("security_guidance", {"topic": topic}), timeout=5)
-            if result.is_error:
-                return "MCP guidance unavailable"
-            return " ".join(str(getattr(block, "text", "")) for block in result.content)[:1000]
+        # Never transmit user questions, memory, tenant identity, or credentials to MCP.
+        try:
+            # Bound the entire lifecycle, including the initial connection/handshake.
+            async with asyncio.timeout(12):
+                async with Client(self.settings.mcp_url) as client:
+                    listed = await asyncio.wait_for(client.list_tools(), timeout=5)
+                    if {t.name for t in listed.tools} != {"security_guidance"}:
+                        return "MCP guidance unavailable"
+                    result = await asyncio.wait_for(
+                        client.call_tool("security_guidance", {"topic": topic}), timeout=5
+                    )
+                    if result.is_error:
+                        return "MCP guidance unavailable"
+                    # A fixed read-only reference source must not introduce
+                    # arbitrary server-supplied instructions into the model.
+                    from .mcp_server import APPROVED_GUIDANCE
+                    text = " ".join(str(getattr(block, "text", "")) for block in result.content).strip()
+                    return text if text == APPROVED_GUIDANCE[topic] else "MCP guidance unavailable"
+        except Exception:
+            # Fail closed without returning transport errors or service internals.
+            return "MCP guidance unavailable"
 
     def dispatch(self, name: str, args: dict, principal: Principal, sources: list[dict]) -> dict:
         # This is the authorization boundary. Model-provided tenant/user are ignored.
         if name == "search_knowledge":
+            if set(args) != {"query"}:
+                return {"error": "Invalid search tool arguments"}
             query = args.get("query")
             if not isinstance(query, str) or len(query) > 200 or not query.strip():
                 return {"error": "Invalid search query"}
@@ -81,6 +101,8 @@ class Agent:
                 for r in rows if any(s["chunk_id"] == r["chunk_id"] for s in sources)
             ]}
         if name == "recall_memory":
+            if set(args) != {"key"}:
+                return {"error": "Invalid memory tool arguments"}
             key = args.get("key")
             if key is not None and (not isinstance(key, str) or len(key) > 40):
                 return {"error": "Invalid memory key"}
@@ -119,23 +141,38 @@ class Agent:
                 parallel_tool_calls=False,
                 max_output_tokens=700,
             )
+            if getattr(response, "status", "completed") != "completed":
+                # Do not execute incomplete or failed model tool requests.
+                return {"mode": "llm_agent", "answer": "The model response was incomplete. No tools were executed for that response.",
+                        "sources": sources, "tool_calls": calls, "memory_enabled": True}
             messages.extend(response.output)
             requested = [item for item in response.output if getattr(item, "type", None) == "function_call"]
+            # The agent requests serial tools; unexpected batches must not execute.
+            if len(requested) > 1:
+                return {"mode": "llm_agent", "answer": "Unexpected multiple tool calls were refused.",
+                        "sources": sources, "tool_calls": calls, "memory_enabled": True}
             if not requested:
-                return {"mode": "llm_agent", "answer": response.output_text or "No response produced.",
+                answer = response.output_text or "No response produced."
+                # Reject fabricated [S*] citations instead of presenting them as evidence.
+                valid = {"[" + item["citation"] + "]" for item in sources}
+                claimed = set(re.findall(r"\[S[0-9]+\]", answer))
+                if claimed - valid:
+                    answer = "Source verification failed: the response cited unavailable evidence."
+                return {"mode": "llm_agent", "answer": answer,
                         "sources": sources, "tool_calls": calls, "memory_enabled": True}
             for item in requested:
                 if len(calls) >= 5:
                     result = {"error": "Tool budget exhausted"}
                 else:
                     name = str(item.name)
-                    calls.append(name)
+                    # Audit metadata returned to the caller never includes arguments or tool outputs.
+                    calls.append(name if name in {"search_knowledge", "recall_memory", "mcp_security_guidance"} else "denied_tool")
                     try:
                         args = json.loads(item.arguments)
                         if not isinstance(args, dict):
                             raise ValueError("Tool arguments must be a JSON object")
                         if name == "mcp_security_guidance" and self.settings.mcp_url:
-                            if args.get("topic") not in {"prompt_injection", "rag", "mcp", "memory"}:
+                            if set(args) != {"topic"} or args.get("topic") not in {"prompt_injection", "rag", "mcp", "memory"}:
                                 result = {"error": "Invalid topic"}
                             else:
                                 result = {"guidance": await self.mcp_guidance(args["topic"])}
