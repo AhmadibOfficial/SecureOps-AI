@@ -1,6 +1,7 @@
 """Bounded Responses API agent with strict tool dispatch and scoped retrieval."""
 import asyncio
 import json
+import re
 from typing import Any
 from .config import Principal, Settings, validate_mcp_url
 from .db import Database
@@ -64,20 +65,24 @@ class Agent:
         from mcp import Client
         # Never transmit user questions, memory, tenant identity, or credentials to MCP.
         try:
-            async with Client(self.settings.mcp_url) as client:
-                listed = await asyncio.wait_for(client.list_tools(), timeout=5)
-                # Refuse a sidecar that exposes any unapproved tool (possible takeover).
-                if {t.name for t in listed.tools} != {"security_guidance"}:
-                    return "MCP guidance unavailable"
-                result = await asyncio.wait_for(
-                    client.call_tool("security_guidance", {"topic": topic}), timeout=5
-                )
-                if result.is_error:
-                    return "MCP guidance unavailable"
-                return " ".join(
-                    str(getattr(block, "text", "")) for block in result.content
-                )[:1000]
-        except (TimeoutError, OSError, ConnectionError):
+            # Bound the entire lifecycle, including the initial connection/handshake.
+            async with asyncio.timeout(12):
+                async with Client(self.settings.mcp_url) as client:
+                    listed = await asyncio.wait_for(client.list_tools(), timeout=5)
+                    if {t.name for t in listed.tools} != {"security_guidance"}:
+                        return "MCP guidance unavailable"
+                    result = await asyncio.wait_for(
+                        client.call_tool("security_guidance", {"topic": topic}), timeout=5
+                    )
+                    if result.is_error:
+                        return "MCP guidance unavailable"
+                    # A fixed read-only reference source must not introduce
+                    # arbitrary server-supplied instructions into the model.
+                    from .mcp_server import APPROVED_GUIDANCE
+                    text = " ".join(str(getattr(block, "text", "")) for block in result.content).strip()
+                    return text if text == APPROVED_GUIDANCE[topic] else "MCP guidance unavailable"
+        except Exception:
+            # Fail closed without returning transport errors or service internals.
             return "MCP guidance unavailable"
 
     def dispatch(self, name: str, args: dict, principal: Principal, sources: list[dict]) -> dict:
@@ -142,8 +147,18 @@ class Agent:
                         "sources": sources, "tool_calls": calls, "memory_enabled": True}
             messages.extend(response.output)
             requested = [item for item in response.output if getattr(item, "type", None) == "function_call"]
+            # The agent requests serial tools; unexpected batches must not execute.
+            if len(requested) > 1:
+                return {"mode": "llm_agent", "answer": "Unexpected multiple tool calls were refused.",
+                        "sources": sources, "tool_calls": calls, "memory_enabled": True}
             if not requested:
-                return {"mode": "llm_agent", "answer": response.output_text or "No response produced.",
+                answer = response.output_text or "No response produced."
+                # Reject fabricated [S*] citations instead of presenting them as evidence.
+                valid = {"[" + item["citation"] + "]" for item in sources}
+                claimed = set(re.findall(r"\[S[0-9]+\]", answer))
+                if claimed - valid:
+                    answer = "Source verification failed: the response cited unavailable evidence."
+                return {"mode": "llm_agent", "answer": answer,
                         "sources": sources, "tool_calls": calls, "memory_enabled": True}
             for item in requested:
                 if len(calls) >= 5:
