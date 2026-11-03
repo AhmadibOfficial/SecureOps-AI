@@ -36,7 +36,10 @@ jobs:
           python -m pip install --disable-pip-version-check -e '.[test,mcp]' bandit==1.8.6 pip-audit==2.9.0
       - name: Python SAST (medium and high severity)
         run: bandit -r secureops -ll -ii
-      - name: Check installed dependency vulnerabilities
-        run: python -m pip_audit --strict
+      - name: Check installed third-party dependencies (exclude this unpublished application)
+        run: |
+          python -m pip list --format=freeze |
+            python -c 'import sys; sys.stdout.writelines(line for line in sys.stdin if not line.lower().startswith("secureops-ai=="))'             > /tmp/secureops-third-party-requirements.txt
+          python -m pip_audit --strict -r /tmp/secureops-third-party-requirements.txt
       - name: Execute full test suite
         run: python -m pytest tests/ -q
