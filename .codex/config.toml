@@ -1,0 +1,8 @@
+# Repository default: inspection only. Explicit approval is required to edit.
+approval_policy = "on-request"
+sandbox_mode = "read-only"
+
+# A local container/VM is still needed for strict read isolation.
+# The Codex sandbox is not an assurance of model-provider retention terms.
+[shell_environment_policy]
+inherit = "none"

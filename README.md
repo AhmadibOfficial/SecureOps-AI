@@ -2,7 +2,7 @@
 
 **A security-first LLM application with bounded tool calling, scoped document retrieval (RAG), explicit personal memory, and an optional read-only MCP integration.**
 
-> Status: **MVP/reference implementation**. The API, browser UI, SQLite-backed retrieval, and automated security checks are implemented. Live OpenAI inference requires a valid API key and network connection. MCP integration uses the optional MCP Python SDK v2 dependency and is not required for the core application. This is **not** a production security certification.
+> Status: **pre-production engineering build**. The API, browser UI, SQLite-backed retrieval, and automated security checks are implemented. Live OpenAI inference requires a valid API key and network connection. MCP integration uses the optional MCP Python SDK v2 dependency and is not required for the core application. This is **not** a production security certification.
 
 ![SecureOps AI](docs/preview.png)
 
@@ -166,3 +166,7 @@ MIT. See [LICENSE](LICENSE).
 ## SEC-002 acceptance (monochrome interface)
 
 The dashboard uses a strictly black-and-white palette. SEC-002 adds fail-closed model response handling, precise MCP tool allowlists, strict model-tool argument validation, and adversarial regression tests. See [SEC-002 gate documentation](docs/SEC-002.md). Live model and sidecar verification are opt-in only and must be run by the workspace owner with credentials **never shared** in chat or committed. Deployment remains **NO-GO** pending verified live integration, CI, and production review.
+
+## AI-assisted engineering confidentiality
+
+Changes from Codex, Claude Code, and other AI coding tools are governed by [the AI data security standard](docs/AI-DATA-SECURITY.md). Follow [AGENTS.md](AGENTS.md), use an isolated workspace with synthetic fixtures, install the pinned pre-commit hooks, and require a human review. The additional AI security CI workflow scans committed secrets, runs Bandit and pip-audit, and executes automated tests. These controls do not prove provider zero-data-retention or authorize production deployment.
