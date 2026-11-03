@@ -13,3 +13,24 @@ dist/
 build/
 *.egg-info/
 .coverage
+
+# Local AI sessions and personal tool configuration
+.claude/settings.local.json
+CLAUDE.local.md
+.codex/auth.json
+.codex/sessions/
+.codex/history.jsonl
+.direnv/
+.envrc
+# Proprietary work products and key material (never for Git)
+.secrets/
+secrets/
+private/
+client-data/
+*.pem
+*.p12
+*.pfx
+*.key
+*.sqlite
+*.sqlite3
+ai-redaction-output/

@@ -1,0 +1,25 @@
+{
+  "permissions": {
+    "defaultMode": "default",
+    "deny": [
+      "Read(.env*)",
+      "Read(**/.env*)",
+      "Read(**/.secrets/**)",
+      "Read(**/secrets/**)",
+      "Read(**/private/**)",
+      "Read(**/client-data/**)",
+      "Read(**/data/**)",
+      "Read(**/.ssh/**)",
+      "Read(**/.aws/**)",
+      "Read(**/*.pem)",
+      "Read(**/*.p12)",
+      "Read(**/*.pfx)",
+      "Read(**/*.key)"
+    ],
+    "ask": [
+      "Bash(git push:*)",
+      "Bash(gh pr merge:*)",
+      "Bash(docker:*)"
+    ]
+  }
+}

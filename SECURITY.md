@@ -1,6 +1,6 @@
 # SecureOps AI — Security policy
 
-**Project status:** MVP/reference implementation, not production certified.
+**Release posture:** Pre-production engineering; production deployment is blocked pending explicit security acceptance.
 
 ## Security model
 
@@ -28,3 +28,7 @@ Audit events record action metadata, not the original user prompts.
 - Do not expose a local development server or MCP port to the internet.
 
 For responsible disclosure, report exploitable findings through a private GitHub Security Advisory rather than public issues.
+
+## AI-assisted development
+
+All contributions made with Codex, Claude Code, or similar coding assistants must follow [AI Data Security and Confidentiality Standard](docs/AI-DATA-SECURITY.md). Neither Git ignore rules nor prompt instructions alone protect credentials from a process that can read the host filesystem. Isolated runtimes, provider contract review, human merge approval, and separately enforced branch rules are required.
