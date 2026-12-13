@@ -118,6 +118,24 @@ async function loadDocuments() {
       const entry = node("div", "item");
       entry.appendChild(node("b", "", doc.title));
       entry.appendChild(node("small", "", doc.id));
+      if (principal && principal.role === "admin") {
+        const remove = node("button", "btn quiet", "Delete document");
+        remove.type = "button";
+        remove.setAttribute("aria-label", "Delete document " + doc.title);
+        remove.addEventListener("click", async () => {
+          if (!window.confirm('Permanently delete "' + doc.title + '" and its searchable content?')) return;
+          remove.disabled = true;
+          try {
+            await call("/api/v1/documents/" + encodeURIComponent(doc.id), "DELETE");
+            notify("Document and search index removed.", true);
+            await loadDocuments();
+          } catch (error) {
+            notify(error.message);
+            remove.disabled = false;
+          }
+        });
+        entry.appendChild(remove);
+      }
       box.appendChild(entry);
     });
   } catch (e) { notify(e.message); }
