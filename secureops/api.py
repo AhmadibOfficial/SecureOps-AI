@@ -101,6 +101,14 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
     def list_documents(principal: Principal = Depends(current_principal)):
         return {"documents": db.documents(principal.tenant_id)}
 
+    @app.delete("/api/v1/documents/{document_id}")
+    def delete_document(document_id: str, principal: Principal = Depends(admin)):
+        # Do not disclose ownership of another tenant's documents.
+        if not db.delete_document(principal.tenant_id, document_id):
+            raise HTTPException(404, "Document not found")
+        db.audit(principal.tenant_id, principal.user_id, "document.delete", "ok")
+        return {"deleted": True}
+
     @app.post("/api/v1/chat")
     async def chat(payload: QueryIn, principal: Principal = Depends(current_principal)):
         try:

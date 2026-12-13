@@ -101,6 +101,36 @@ class Database:
             """, (expression, tenant, tenant, min(5, max(1, limit)))).fetchall()
         return [dict(row) for row in rows]
 
+    def delete_document(self, tenant: str, document_id: str) -> bool:
+        """Remove a tenant-owned document and its FTS rows transactionally.
+
+        Nonexistent and foreign-tenant IDs are indistinguishable to callers.
+        """
+        with self.connection() as con:
+            owned = con.execute(
+                "SELECT 1 FROM documents WHERE id=? AND tenant_id=?",
+                (document_id, tenant),
+            ).fetchone()
+            if owned is None:
+                return False
+            chunk_ids = [row["id"] for row in con.execute(
+                "SELECT id FROM chunks WHERE doc_id=? AND tenant_id=?",
+                (document_id, tenant),
+            ).fetchall()]
+            con.executemany(
+                "DELETE FROM chunks_fts WHERE rowid=?",
+                ((chunk_id,) for chunk_id in chunk_ids),
+            )
+            con.execute(
+                "DELETE FROM chunks WHERE doc_id=? AND tenant_id=?",
+                (document_id, tenant),
+            )
+            removed = con.execute(
+                "DELETE FROM documents WHERE id=? AND tenant_id=?",
+                (document_id, tenant),
+            )
+            return removed.rowcount == 1
+
     def documents(self, tenant: str) -> list[dict]:
         with self.connection() as con:
             return [dict(row) for row in con.execute(
