@@ -2,6 +2,8 @@
 import time
 from collections import defaultdict, deque
 from pathlib import Path
+import re
+from typing import Literal
 from threading import Lock
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
 from fastapi.responses import FileResponse
@@ -9,6 +11,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .agent import Agent
 from .auth import resolve_key
+from .identity import OIDCVerifier, IdentityRejected
 from .config import Principal, Settings, load_settings
 from .db import Database
 
@@ -24,6 +27,10 @@ class QueryIn(BaseModel):
 
 class MemoryIn(BaseModel):
     value: str = Field(min_length=1, max_length=300)
+
+
+class MembershipIn(BaseModel):
+    role: Literal["admin", "reader"]
 
 
 class RateLimiter:
@@ -50,6 +57,9 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
     db = Database(settings.db_path)
     agent = agent or Agent(db, settings)
     limiter = RateLimiter()
+    oidc_verifier = OIDCVerifier(settings) if settings.oidc_issuer else None
+    if settings.environment == "production" and oidc_verifier is None:
+        raise ValueError("Production requires verified OIDC authentication")
     app = FastAPI(title="SecureOps AI", version="0.1.0", docs_url="/api/docs", redoc_url=None)
     app.state.db = db
     app.state.agent = agent
@@ -71,8 +81,27 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
         response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
         return response
 
-    def current_principal(x_api_key: str | None = Header(default=None)) -> Principal:
-        principal = resolve_key(settings, x_api_key)
+    def current_principal(
+        x_api_key: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> Principal:
+        if authorization is not None or settings.environment == "production":
+            if x_api_key is not None or oidc_verifier is None:
+                raise HTTPException(status_code=401, detail="Invalid authentication method")
+            if not authorization or not authorization.startswith("Bearer "):
+                raise HTTPException(status_code=401, detail="Bearer token required")
+            try:
+                identity = oidc_verifier.verify(authorization[7:])
+            except IdentityRejected:
+                raise HTTPException(status_code=401, detail="Invalid bearer token") from None
+            if db.oidc_token_revoked(identity.issuer, identity.token_id):
+                raise HTTPException(status_code=401, detail="Bearer token revoked")
+            principal = db.verified_membership(identity.subject)
+            if principal is None:
+                raise HTTPException(status_code=403, detail="Organization access denied")
+        else:
+            # API keys remain available only in the controlled development environment.
+            principal = resolve_key(settings, x_api_key)
         limiter.check((principal.tenant_id, principal.user_id))
         return principal
 
@@ -90,6 +119,41 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
     def me(principal: Principal = Depends(current_principal)):
         return {"tenant_id": principal.tenant_id, "user_id": principal.user_id, "role": principal.role,
                 "llm_configured": bool(agent.client), "mcp_configured": bool(settings.mcp_url)}
+
+    @app.get("/api/v1/organization/members")
+    def list_org_members(principal: Principal = Depends(admin)):
+        return {"members": db.memberships(principal.tenant_id)}
+
+    @app.put("/api/v1/organization/members/{subject}")
+    def set_org_member(subject: str, payload: MembershipIn, principal: Principal = Depends(admin)):
+        if not re.fullmatch(r"[A-Za-z0-9._:@|+-]{1,128}", subject):
+            raise HTTPException(422, "Invalid identity subject")
+        db.upsert_membership(principal.tenant_id, subject, payload.role)
+        db.audit(principal.tenant_id, principal.user_id, "membership.upsert", "ok")
+        return {"saved": True}
+
+    @app.delete("/api/v1/organization/members/{subject}")
+    def remove_org_member(subject: str, principal: Principal = Depends(admin)):
+        if subject == principal.user_id:
+            raise HTTPException(409, "Self-revocation requires independent administrator")
+        removed = db.revoke_membership(principal.tenant_id, subject)
+        db.audit(principal.tenant_id, principal.user_id, "membership.revoke", "ok" if removed else "not_found")
+        return {"revoked": removed}
+
+    @app.post("/api/v1/auth/revoke-current")
+    def revoke_current(
+        authorization: str | None = Header(default=None),
+        principal: Principal = Depends(current_principal),
+    ):
+        if oidc_verifier is None or not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(400, "Only verified bearer tokens can be revoked here")
+        try:
+            identity = oidc_verifier.verify(authorization[7:])
+        except IdentityRejected:
+            raise HTTPException(401, "Invalid bearer token") from None
+        db.revoke_oidc_token(identity.issuer, identity.token_id, identity.expires_at)
+        db.audit(principal.tenant_id, principal.user_id, "auth.revoke", "ok")
+        return {"revoked": True}
 
     @app.post("/api/v1/documents", status_code=201)
     def add_document(payload: DocumentIn, principal: Principal = Depends(admin)):

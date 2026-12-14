@@ -1,5 +1,6 @@
 """SQLite persistence with tenant isolation implemented in every query."""
 import re
+import hashlib
 import sqlite3
 import time
 import uuid
@@ -30,6 +31,18 @@ class Database:
                 CREATE TABLE IF NOT EXISTS audit (
                     id TEXT PRIMARY KEY, at INTEGER NOT NULL, tenant_id TEXT NOT NULL,
                     user_id TEXT NOT NULL, action TEXT NOT NULL, outcome TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS organization_memberships (
+                    tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('admin', 'reader')),
+                    active INTEGER NOT NULL DEFAULT 1 CHECK (active IN (0, 1)),
+                    updated_at INTEGER NOT NULL,
+                    PRIMARY KEY (tenant_id, user_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_membership_subject ON organization_memberships(user_id, active);
+                CREATE TABLE IF NOT EXISTS revoked_oidc_tokens (
+                    digest TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS idx_docs_tenant ON documents(tenant_id);
                 CREATE INDEX IF NOT EXISTS idx_chunks_tenant ON chunks(tenant_id);
@@ -183,3 +196,63 @@ class Database:
                 "SELECT at,user_id,action,outcome FROM audit WHERE tenant_id=? ORDER BY rowid DESC LIMIT ?",
                 (tenant, min(100, limit)),
             )]
+
+
+    def upsert_membership(self, tenant: str, user: str, role: str) -> None:
+        """Only callers already authorized as organization admin may write here."""
+        if role not in {"admin", "reader"}:
+            raise ValueError("Invalid organization role")
+        with self.connection() as con:
+            con.execute("""
+                INSERT INTO organization_memberships VALUES (?,?,?,?,?)
+                ON CONFLICT(tenant_id,user_id) DO UPDATE SET
+                  role=excluded.role, active=1, updated_at=excluded.updated_at
+            """, (tenant, user, role, 1, int(time.time())))
+
+    def revoke_membership(self, tenant: str, user: str) -> bool:
+        with self.connection() as con:
+            row = con.execute("""
+                UPDATE organization_memberships SET active=0, updated_at=?
+                WHERE tenant_id=? AND user_id=? AND active=1
+            """, (int(time.time()), tenant, user))
+            return row.rowcount == 1
+
+    def memberships(self, tenant: str) -> list[dict]:
+        with self.connection() as con:
+            return [dict(r) for r in con.execute("""
+                SELECT user_id,role,active,updated_at FROM organization_memberships
+                WHERE tenant_id=? ORDER BY user_id LIMIT 100
+            """, (tenant,))]
+
+    def verified_membership(self, subject: str):
+        """An identity with zero or multiple active organizations is denied.
+
+        An explicit provider-independent org selection flow can be added later.
+        The token cannot choose which tenant to enter.
+        """
+        from .config import Principal
+        with self.connection() as con:
+            matches = con.execute("""
+                SELECT tenant_id,user_id,role FROM organization_memberships
+                WHERE user_id=? AND active=1 LIMIT 2
+            """, (subject,)).fetchall()
+        if len(matches) != 1:
+            return None
+        r = matches[0]
+        return Principal(r["tenant_id"], r["user_id"], r["role"])
+
+    @staticmethod
+    def _revocation_digest(issuer: str, token_id: str) -> str:
+        return hashlib.sha256((issuer + "\0" + token_id).encode("utf-8")).hexdigest()
+
+    def revoke_oidc_token(self, issuer: str, token_id: str, expires_at: int) -> None:
+        with self.connection() as con:
+            con.execute("INSERT OR REPLACE INTO revoked_oidc_tokens VALUES (?,?)",
+                        (self._revocation_digest(issuer, token_id), expires_at))
+
+    def oidc_token_revoked(self, issuer: str, token_id: str) -> bool:
+        with self.connection() as con:
+            row = con.execute("""SELECT 1 FROM revoked_oidc_tokens
+                                 WHERE digest=? AND expires_at>?""",
+                              (self._revocation_digest(issuer, token_id), int(time.time()))).fetchone()
+        return row is not None

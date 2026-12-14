@@ -1,0 +1,168 @@
+"""SEC-005: synthetic OIDC and organization authorization adversarial tests."""
+import base64
+import json
+import time
+from uuid import uuid4
+
+import jwt
+import pytest
+from cryptography.hazmat.primitives.asymmetric import rsa
+from fastapi.testclient import TestClient
+
+from secureops.api import create_app
+from secureops.config import Principal, Settings
+from secureops.identity import OIDCVerifier, IdentityRejected
+
+
+ISSUER = "https://identity.example.test/"
+AUDIENCE = "secureops-api"
+
+
+def _b64int(value):
+    raw = value.to_bytes((value.bit_length() + 7) // 8, "big")
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+@pytest.fixture
+def identity_env(tmp_path):
+    key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    pub = key.public_key().public_numbers()
+    jwks = {"keys": [{"kty": "RSA", "kid": "unit-test-key", "alg": "RS256",
+                      "use": "sig", "n": _b64int(pub.n), "e": _b64int(pub.e)}]}
+    settings = Settings(
+        db_path=str(tmp_path / "identity.sqlite"),
+        auth_keys={"development-key-which-is-not-a-production-secret": Principal("alpha","local_admin","admin")},
+        oidc_issuer=ISSUER, oidc_audience=AUDIENCE,
+        oidc_jwks_json=json.dumps(jwks),
+    )
+    app = create_app(settings)
+    def sign(sub="alice", **changes):
+        now = int(time.time())
+        claims = {"iss": ISSUER, "aud": AUDIENCE, "sub": sub, "jti": str(uuid4()),
+                  "iat": now, "nbf": now - 1, "exp": now + 300}
+        claims.update(changes)
+        return jwt.encode(claims, key, algorithm="RS256", headers={"kid": "unit-test-key"})
+    return app, sign, settings, key
+
+
+def _auth(token):
+    return {"Authorization": "Bearer " + token}
+
+
+def test_valid_identity_uses_database_membership_not_claims(identity_env):
+    app, sign, _, _ = identity_env
+    app.state.db.upsert_membership("alpha", "alice", "reader")
+    with TestClient(app) as client:
+        response = client.get("/api/v1/me", headers=_auth(sign(role="admin", tenant_id="beta")))
+        assert response.status_code == 200
+        assert response.json()["tenant_id"] == "alpha"
+        assert response.json()["role"] == "reader"
+        assert client.post("/api/v1/documents", headers=_auth(sign(role="admin")),
+                           json={"title":"SOP", "text":"Only administrators may publish this document."}).status_code == 403
+
+
+def test_no_membership_is_denied(identity_env):
+    app, sign, _, _ = identity_env
+    with TestClient(app) as client:
+        assert client.get("/api/v1/me", headers=_auth(sign())).status_code == 403
+
+
+@pytest.mark.parametrize("changes", [
+    {"iss": "https://attacker.example.test/"},
+    {"aud": "unrelated-api"},
+    {"exp": 1},
+    {"nbf": int(time.time()) + 4000},
+    {"iat": int(time.time()) + 4000},
+    {"sub": ""},
+    {"jti": ""},
+    {"exp": int(time.time()) + 10000},
+])
+def test_invalid_claims_rejected(identity_env, changes):
+    app, sign, _, _ = identity_env
+    app.state.db.upsert_membership("alpha", "alice", "reader")
+    with TestClient(app) as client:
+        assert client.get("/api/v1/me", headers=_auth(sign(**changes))).status_code == 401
+
+
+def test_unknown_key_and_untrusted_key_url_rejected(identity_env):
+    app, sign, _, key = identity_env
+    app.state.db.upsert_membership("alpha", "alice", "reader")
+    now = int(time.time())
+    claim = {"iss": ISSUER, "aud": AUDIENCE, "sub": "alice", "jti": str(uuid4()),
+             "iat": now, "nbf": now, "exp": now+120}
+    unknown = jwt.encode(claim, key, algorithm="RS256", headers={"kid": "untrusted"})
+    remote = jwt.encode(claim, key, algorithm="RS256",
+                        headers={"kid": "unit-test-key", "jku": "http://evil.example.test/jwks"})
+    with TestClient(app) as client:
+        assert client.get("/api/v1/me", headers=_auth(unknown)).status_code == 401
+        assert client.get("/api/v1/me", headers=_auth(remote)).status_code == 401
+
+
+def test_tampered_and_unsigned_token_rejected(identity_env):
+    app, sign, _, _ = identity_env
+    app.state.db.upsert_membership("alpha", "alice", "reader")
+    t = sign()
+    parts = t.split(".")
+    tampered = parts[0] + "." + parts[1] + ".invalid-signature"
+    now = int(time.time())
+    unsigned = jwt.encode({"sub":"alice","iss":ISSUER,"aud":AUDIENCE,
+                           "iat":now,"nbf":now,"exp":now+60,"jti":str(uuid4())},
+                          key="", algorithm="none", headers={"kid":"unit-test-key"})
+    with TestClient(app) as client:
+        assert client.get("/api/v1/me", headers=_auth(tampered)).status_code == 401
+        assert client.get("/api/v1/me", headers=_auth(unsigned)).status_code == 401
+
+
+def test_revoke_token_and_membership(identity_env):
+    app, sign, _, _ = identity_env
+    app.state.db.upsert_membership("alpha", "alice", "reader")
+    t = sign()
+    with TestClient(app) as client:
+        assert client.get("/api/v1/me", headers=_auth(t)).status_code == 200
+        assert client.post("/api/v1/auth/revoke-current", headers=_auth(t)).status_code == 200
+        assert client.get("/api/v1/me", headers=_auth(t)).status_code == 401
+        second = sign()
+        assert client.get("/api/v1/me", headers=_auth(second)).status_code == 200
+        app.state.db.revoke_membership("alpha", "alice")
+        assert client.get("/api/v1/me", headers=_auth(second)).status_code == 403
+
+
+def test_multiple_active_memberships_deny_until_org_binding(identity_env):
+    app, sign, _, _ = identity_env
+    app.state.db.upsert_membership("alpha","alice","reader")
+    app.state.db.upsert_membership("beta","alice","admin")
+    with TestClient(app) as client:
+        assert client.get("/api/v1/me", headers=_auth(sign())).status_code == 403
+
+
+def test_admin_membership_management_is_tenant_bound(identity_env):
+    app, sign, _, _ = identity_env
+    app.state.db.upsert_membership("alpha","alice","admin")
+    app.state.db.upsert_membership("beta","bob","admin")
+    with TestClient(app) as client:
+        reader = client.put("/api/v1/organization/members/charlie", headers=_auth(sign("bob")),
+                            json={"role":"reader"})
+        assert reader.status_code == 200
+        assert app.state.db.verified_membership("charlie").tenant_id == "beta"
+        alice = client.put("/api/v1/organization/members/charlie", headers=_auth(sign("alice")),
+                           json={"role":"reader"})
+        assert alice.status_code == 200
+        # Ambiguous membership cannot accidentally choose either organization.
+        assert app.state.db.verified_membership("charlie") is None
+        assert client.delete("/api/v1/organization/members/alice",
+                             headers=_auth(sign("alice"))).status_code == 409
+
+
+def test_production_does_not_allow_legacy_api_keys(identity_env):
+    _, sign, settings, _ = identity_env
+    prod = Settings(db_path=settings.db_path, auth_keys=settings.auth_keys,
+                    environment="production", oidc_issuer=settings.oidc_issuer,
+                    oidc_audience=settings.oidc_audience,
+                    oidc_jwks_json=settings.oidc_jwks_json)
+    app = create_app(prod)
+    app.state.db.upsert_membership("alpha","alice","reader")
+    with TestClient(app) as client:
+        assert client.get("/api/v1/me", headers={
+            "X-API-Key":"development-key-which-is-not-a-production-secret"
+        }).status_code == 401
+        assert client.get("/api/v1/me", headers=_auth(sign())).status_code == 200
