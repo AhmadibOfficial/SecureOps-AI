@@ -308,3 +308,41 @@ def test_membership_revocation_clears_action_permissions(identity_env):
         assert client.put(f"/api/v1/documents/{doc_id}", headers={
             "Authorization": "Bearer " + sign("bob")
         }, json={"title":"Changed", "text":"must not happen"}).status_code == 403
+
+
+def test_staged_operator_approved_jwks_rotation(identity_env):
+    app, sign, settings, _ = identity_env
+    verifier = OIDCVerifier(settings)
+    first = sign()
+    assert verifier.verify(first).subject == "alice"
+
+    new_private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    public = new_private.public_key().public_numbers()
+    second_key = {"kty": "RSA", "kid": "new-rotation-key", "alg": "RS256",
+                  "use": "sig", "n": _b64int(public.n), "e": _b64int(public.e)}
+    second = jwt.encode({
+        "iss": ISSUER, "aud": AUDIENCE, "sub": "alice", "jti": str(uuid4()),
+        "iat": int(time.time()), "nbf": int(time.time()),
+        "exp": int(time.time()) + 180,
+    }, new_private, algorithm="RS256", headers={"kid":"new-rotation-key"})
+    old_public = json.loads(settings.oidc_jwks_json)["keys"][0]
+    verifier.replace_trusted_jwks(json.dumps({"keys": [old_public, second_key]}))
+    assert verifier.verify(first).subject == "alice"
+    assert verifier.verify(second).subject == "alice"
+
+    # Invalid replacements are rejected BEFORE modifying the active trust set.
+    with pytest.raises(ValueError):
+        verifier.replace_trusted_jwks(json.dumps({"keys": [dict(second_key, d="private-key")]}))
+    assert verifier.verify(second).subject == "alice"
+    verifier.replace_trusted_jwks(json.dumps({"keys": [second_key]}))
+    with pytest.raises(IdentityRejected):
+        verifier.verify(first)
+    assert verifier.verify(second).subject == "alice"
+
+
+def test_operator_approved_jwks_is_bounded(identity_env):
+    _, _, settings, _ = identity_env
+    verifier = OIDCVerifier(settings)
+    with pytest.raises(ValueError):
+        verifier.replace_trusted_jwks(" " * 20001)
+    assert verifier.keys
