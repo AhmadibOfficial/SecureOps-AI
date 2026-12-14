@@ -2,7 +2,7 @@
 
 No runtime JWKS URL is ever read from token headers. Public signing keys are
 explicitly provisioned into OIDC_JWKS_JSON, avoiding token-controlled key fetches.
-Production federation, key rotation and browser sessions require separate review.
+Production federation, provider JWKS refresh and browser sessions require separate review.
 """
 from __future__ import annotations
 
@@ -44,8 +44,18 @@ class OIDCVerifier:
                 or parts.password or parts.query or parts.fragment
                 or not audience or len(audience) > 256):
             raise ValueError("OIDC issuer must be HTTPS and audience must be configured")
+        self.keys = self._approved_public_keys(settings.oidc_jwks_json)
+        self.issuer = issuer
+        self.audience = audience
+
+    @staticmethod
+    def _approved_public_keys(jwks_json: str):
+        from types import MappingProxyType
+
+        if not isinstance(jwks_json, str) or len(jwks_json) > 20000:
+            raise ValueError("OIDC public signing keys exceed size limit")
         try:
-            document = json.loads(settings.oidc_jwks_json)
+            document = json.loads(jwks_json)
         except (TypeError, ValueError) as exc:
             raise ValueError("OIDC public signing keys not configured") from exc
         keys = document.get("keys") if isinstance(document, dict) else None
@@ -71,9 +81,16 @@ class OIDCVerifier:
             if public_key.key_size < 2048:
                 raise ValueError("OIDC RSA signing keys must be at least 2048 bits")
             approved[kid] = public_key
+        return MappingProxyType(approved)
+
+    def replace_trusted_jwks(self, operator_approved_jwks_json: str) -> None:
+        """Atomically replace approved public keys after out-of-band verification.
+
+        New key set is fully validated before replacing the old set. Unknown
+        token-supplied key IDs never trigger network access or dynamic refresh.
+        """
+        approved = self._approved_public_keys(operator_approved_jwks_json)
         self.keys = approved
-        self.issuer = issuer
-        self.audience = audience
 
     def verify(self, token: str) -> VerifiedIdentity:
         if not isinstance(token, str) or not 32 <= len(token) <= 8192:
