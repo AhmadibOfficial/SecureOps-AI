@@ -166,3 +166,59 @@ def test_production_does_not_allow_legacy_api_keys(identity_env):
             "X-API-Key":"development-key-which-is-not-a-production-secret"
         }).status_code == 401
         assert client.get("/api/v1/me", headers=_auth(sign())).status_code == 200
+
+
+def test_restricted_document_is_invisible_to_ungranted_member(identity_env):
+    app, sign, _, _ = identity_env
+    app.state.db.upsert_membership("alpha", "alice", "reader")
+    app.state.db.upsert_membership("alpha", "bob", "reader")
+    doc_id, _ = app.state.db.ingest("alpha", "Restricted report", "sentinel-cobalt confidential incident details")
+    admin_key = "development-key-which-is-not-a-production-secret"
+    with TestClient(app) as client:
+        before = client.get("/api/v1/documents", headers=_auth(sign("alice")))
+        assert any(d["id"] == doc_id for d in before.json()["documents"])
+        hide = client.put(f"/api/v1/documents/{doc_id}/visibility/restricted",
+                          headers={"X-API-Key": admin_key})
+        assert hide.status_code == 200
+        for user in ("alice", "bob"):
+            assert not any(d["id"] == doc_id for d in client.get(
+                "/api/v1/documents", headers=_auth(sign(user))).json()["documents"])
+            result = client.post("/api/v1/chat", headers=_auth(sign(user)),
+                                 json={"question": "sentinel cobalt confidential incident"})
+            assert result.status_code == 200
+            assert result.json()["sources"] == []
+        assert client.put(f"/api/v1/documents/{doc_id}/grants/alice",
+                          headers={"X-API-Key": admin_key}).status_code == 200
+        allowed = client.post("/api/v1/chat", headers=_auth(sign("alice")),
+                              json={"question": "sentinel cobalt confidential incident"})
+        assert allowed.json()["sources"]
+        denied = client.post("/api/v1/chat", headers=_auth(sign("bob")),
+                             json={"question": "sentinel cobalt confidential incident"})
+        assert denied.json()["sources"] == []
+
+
+def test_grant_cannot_cross_tenants_and_revoke_removes_access(identity_env):
+    app, sign, _, _ = identity_env
+    app.state.db.upsert_membership("alpha", "alice", "admin")
+    app.state.db.upsert_membership("alpha", "reader-one", "reader")
+    app.state.db.upsert_membership("beta", "bob", "admin")
+    foreign_id, _ = app.state.db.ingest("beta", "Other tenant", "Cross tenant information sentinel")
+    own_id, _ = app.state.db.ingest("alpha", "Within tenant", "Distinctive restricted report")
+    app.state.db.set_document_visibility("alpha", own_id, "restricted")
+    with TestClient(app) as client:
+        admin = _auth(sign("alice"))
+        assert client.put(f"/api/v1/documents/{foreign_id}/visibility/restricted",
+                          headers=admin).status_code == 404
+        assert client.put(f"/api/v1/documents/{foreign_id}/grants/reader-one",
+                          headers=admin).status_code == 404
+        assert client.put(f"/api/v1/documents/{own_id}/grants/outsider",
+                          headers=admin).status_code == 409
+        assert client.put(f"/api/v1/documents/{own_id}/grants/reader-one",
+                          headers=admin).status_code == 200
+        assert app.state.db.search("alpha", "Distinctive restricted report",
+                                   user_id="reader-one")
+        assert client.delete("/api/v1/organization/members/reader-one",
+                             headers=admin).status_code == 200
+        assert app.state.db.search("alpha", "Distinctive restricted report",
+                                   user_id="reader-one") == []
+        assert client.get("/api/v1/me", headers=_auth(sign("reader-one"))).status_code == 403

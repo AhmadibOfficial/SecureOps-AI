@@ -44,6 +44,19 @@ class Database:
                 CREATE TABLE IF NOT EXISTS revoked_oidc_tokens (
                     digest TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS document_visibility (
+                    doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    visibility TEXT NOT NULL CHECK (visibility IN ('tenant', 'restricted'))
+                );
+                CREATE TABLE IF NOT EXISTS document_read_grants (
+                    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    PRIMARY KEY (doc_id, user_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_document_read_grants
+                    ON document_read_grants(tenant_id,user_id,doc_id);
                 CREATE INDEX IF NOT EXISTS idx_docs_tenant ON documents(tenant_id);
                 CREATE INDEX IF NOT EXISTS idx_chunks_tenant ON chunks(tenant_id);
             """)
@@ -97,7 +110,9 @@ class Database:
                 con.execute("INSERT INTO chunks_fts(rowid,content) VALUES (?,?)", (cursor.lastrowid, content))
         return doc_id, len(chunks)
 
-    def search(self, tenant: str, query: str, limit: int = 4) -> list[dict]:
+    def search(self, tenant: str, query: str, limit: int = 4,
+               user_id: str = "", role: str = "reader") -> list[dict]:
+        """Tenant and document visibility checks occur inside the retrieval SQL."""
         terms = re.findall(r"[\w]{2,}", query.lower(), flags=re.UNICODE)[:12]
         if not terms:
             return []
@@ -108,10 +123,16 @@ class Database:
                 FROM chunks_fts f
                 JOIN chunks c ON c.id = f.rowid
                 JOIN documents d ON d.id = c.doc_id
+                LEFT JOIN document_visibility v ON v.doc_id = d.id AND v.tenant_id = d.tenant_id
                 WHERE chunks_fts MATCH ? AND c.tenant_id = ? AND d.tenant_id = ?
+                  AND (? = 'admin' OR COALESCE(v.visibility, 'tenant') = 'tenant'
+                    OR EXISTS (SELECT 1 FROM document_read_grants g
+                               WHERE g.doc_id = d.id AND g.tenant_id = d.tenant_id
+                                 AND g.user_id = ?))
                 ORDER BY bm25(chunks_fts)
                 LIMIT ?
-            """, (expression, tenant, tenant, min(5, max(1, limit)))).fetchall()
+            """, (expression, tenant, tenant, role, user_id,
+                  min(5, max(1, limit)))).fetchall()
         return [dict(row) for row in rows]
 
     def delete_document(self, tenant: str, document_id: str) -> bool:
@@ -144,12 +165,18 @@ class Database:
             )
             return removed.rowcount == 1
 
-    def documents(self, tenant: str) -> list[dict]:
+    def documents(self, tenant: str, user_id: str = "", role: str = "reader") -> list[dict]:
         with self.connection() as con:
-            return [dict(row) for row in con.execute(
-                "SELECT id,title,created_at FROM documents WHERE tenant_id=? ORDER BY created_at DESC LIMIT 50",
-                (tenant,),
-            )]
+            return [dict(row) for row in con.execute("""
+                SELECT d.id,d.title,d.created_at FROM documents d
+                LEFT JOIN document_visibility v ON v.doc_id=d.id AND v.tenant_id=d.tenant_id
+                WHERE d.tenant_id=?
+                  AND (?='admin' OR COALESCE(v.visibility,'tenant')='tenant'
+                    OR EXISTS (SELECT 1 FROM document_read_grants g
+                               WHERE g.doc_id=d.id AND g.tenant_id=d.tenant_id
+                                 AND g.user_id=?))
+                ORDER BY d.created_at DESC LIMIT 50
+            """, (tenant,role,user_id))]
 
     def remember(self, tenant: str, user: str, key: str, value: str) -> None:
         with self.connection() as con:
@@ -215,6 +242,9 @@ class Database:
                 UPDATE organization_memberships SET active=0, updated_at=?
                 WHERE tenant_id=? AND user_id=? AND active=1
             """, (int(time.time()), tenant, user))
+            if row.rowcount:
+                con.execute("""DELETE FROM document_read_grants
+                               WHERE tenant_id=? AND user_id=?""", (tenant, user))
             return row.rowcount == 1
 
     def memberships(self, tenant: str) -> list[dict]:
@@ -256,3 +286,41 @@ class Database:
                                  WHERE digest=? AND expires_at>?""",
                               (self._revocation_digest(issuer, token_id), int(time.time()))).fetchone()
         return row is not None
+
+
+    def set_document_visibility(self, tenant: str, doc_id: str, visibility: str) -> bool:
+        if visibility not in ("tenant", "restricted"):
+            raise ValueError("Invalid document visibility")
+        with self.connection() as con:
+            owned = con.execute("SELECT 1 FROM documents WHERE id=? AND tenant_id=?",
+                                (doc_id, tenant)).fetchone()
+            if owned is None:
+                return False
+            con.execute("""INSERT INTO document_visibility VALUES (?,?,?)
+                           ON CONFLICT(doc_id) DO UPDATE SET
+                           visibility=excluded.visibility, tenant_id=excluded.tenant_id""",
+                        (doc_id, tenant, visibility))
+            return True
+
+    def grant_document_read(self, tenant: str, doc_id: str, subject: str) -> bool:
+        """Only an active member of the same tenant can receive a document grant."""
+        with self.connection() as con:
+            owned = con.execute("SELECT 1 FROM documents WHERE id=? AND tenant_id=?",
+                                (doc_id, tenant)).fetchone()
+            if owned is None:
+                return False
+            member = con.execute("""SELECT 1 FROM organization_memberships
+                                    WHERE tenant_id=? AND user_id=? AND active=1""",
+                                 (tenant, subject)).fetchone()
+            if member is None:
+                raise ValueError("An active organization membership is required")
+            con.execute("""INSERT OR IGNORE INTO document_read_grants VALUES (?,?,?)""",
+                        (doc_id, tenant, subject))
+            return True
+
+    def revoke_document_read(self, tenant: str, doc_id: str, subject: str) -> bool:
+        with self.connection() as con:
+            row = con.execute("""DELETE FROM document_read_grants
+                                 WHERE doc_id=? AND tenant_id=? AND user_id=?""",
+                              (doc_id, tenant, subject))
+            return row.rowcount == 1

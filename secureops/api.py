@@ -163,7 +163,40 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
 
     @app.get("/api/v1/documents")
     def list_documents(principal: Principal = Depends(current_principal)):
-        return {"documents": db.documents(principal.tenant_id)}
+        return {"documents": db.documents(principal.tenant_id, principal.user_id, principal.role)}
+
+    @app.put("/api/v1/documents/{document_id}/visibility/{visibility}")
+    def change_document_visibility(
+        document_id: str, visibility: Literal["tenant", "restricted"],
+        principal: Principal = Depends(admin),
+    ):
+        if not db.set_document_visibility(principal.tenant_id, document_id, visibility):
+            raise HTTPException(404, "Document not found")
+        db.audit(principal.tenant_id, principal.user_id, "document.visibility", "ok")
+        return {"visibility": visibility}
+
+    @app.put("/api/v1/documents/{document_id}/grants/{subject}")
+    def add_document_grant(
+        document_id: str, subject: str, principal: Principal = Depends(admin),
+    ):
+        if not re.fullmatch(r"[A-Za-z0-9._:@|+-]{1,128}", subject):
+            raise HTTPException(422, "Invalid identity subject")
+        try:
+            found = db.grant_document_read(principal.tenant_id, document_id, subject)
+        except ValueError:
+            raise HTTPException(409, "Active organization membership required") from None
+        if not found:
+            raise HTTPException(404, "Document not found")
+        db.audit(principal.tenant_id, principal.user_id, "document.grant_read", "ok")
+        return {"granted": True}
+
+    @app.delete("/api/v1/documents/{document_id}/grants/{subject}")
+    def remove_document_grant(
+        document_id: str, subject: str, principal: Principal = Depends(admin),
+    ):
+        removed = db.revoke_document_read(principal.tenant_id, document_id, subject)
+        db.audit(principal.tenant_id, principal.user_id, "document.revoke_read", "ok")
+        return {"revoked": removed}
 
     @app.delete("/api/v1/documents/{document_id}")
     def delete_document(document_id: str, principal: Principal = Depends(admin)):
