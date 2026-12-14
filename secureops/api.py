@@ -2,15 +2,21 @@
 import time
 from collections import defaultdict, deque
 from pathlib import Path
+import re
+from typing import Literal
 from threading import Lock
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .agent import Agent
 from .auth import resolve_key
+from .identity import OIDCVerifier, IdentityRejected
+from .limiting import RedisQuotaLimiter
 from .config import Principal, Settings, load_settings
 from .db import Database
+
+SESSION_COOKIE = "__Host-secureops_session"
 
 
 class DocumentIn(BaseModel):
@@ -24,6 +30,10 @@ class QueryIn(BaseModel):
 
 class MemoryIn(BaseModel):
     value: str = Field(min_length=1, max_length=300)
+
+
+class MembershipIn(BaseModel):
+    role: Literal["admin", "reader"]
 
 
 class RateLimiter:
@@ -45,11 +55,20 @@ class RateLimiter:
             q.append(now)
 
 
-def create_app(settings: Settings | None = None, agent: Agent | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, agent: Agent | None = None,
+               quota_limiter=None) -> FastAPI:
     settings = settings or load_settings()
     db = Database(settings.db_path)
     agent = agent or Agent(db, settings)
-    limiter = RateLimiter()
+    if settings.environment != "development":
+        limiter = quota_limiter if quota_limiter is not None else RedisQuotaLimiter.from_url(settings.redis_url)
+        if not isinstance(limiter, RedisQuotaLimiter):
+            raise ValueError("Non-development environments require a shared quota backend")
+    else:
+        limiter = quota_limiter if quota_limiter is not None else RateLimiter()
+    oidc_verifier = OIDCVerifier(settings) if settings.oidc_issuer else None
+    if settings.environment != "development" and oidc_verifier is None:
+        raise ValueError("Production requires verified OIDC authentication")
     app = FastAPI(title="SecureOps AI", version="0.1.0", docs_url="/api/docs", redoc_url=None)
     app.state.db = db
     app.state.agent = agent
@@ -71,8 +90,52 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
         response.headers["Content-Security-Policy"] = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
         return response
 
-    def current_principal(x_api_key: str | None = Header(default=None)) -> Principal:
-        principal = resolve_key(settings, x_api_key)
+    def current_principal(
+        request: Request,
+        x_api_key: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> Principal:
+        # Centralized unauthenticated throttle prevents invalid-token floods.
+        if settings.environment != "development":
+            limiter.check(("preauth", request.client.host if request.client else "unknown"))
+        if authorization is not None:
+            if x_api_key is not None or oidc_verifier is None:
+                raise HTTPException(401, "Invalid authentication method")
+            if not authorization.startswith("Bearer "):
+                raise HTTPException(401, "Bearer token required")
+            try:
+                identity = oidc_verifier.verify(authorization[7:])
+            except IdentityRejected:
+                raise HTTPException(401, "Invalid bearer token") from None
+            if db.oidc_token_revoked(identity.issuer, identity.token_id):
+                raise HTTPException(401, "Bearer token revoked")
+            principal = db.verified_membership(identity.subject)
+            if principal is None:
+                raise HTTPException(403, "Organization access denied")
+        elif x_api_key is not None:
+            if settings.environment != "development":
+                raise HTTPException(401, "Legacy authentication disabled")
+            principal = resolve_key(settings, x_api_key)
+        else:
+            if oidc_verifier is None:
+                raise HTTPException(401, "Authentication required")
+            cookie = request.cookies.get(SESSION_COOKIE)
+            record = db.lookup_browser_session(cookie)
+            if record is None or record["issuer"] != oidc_verifier.issuer:
+                raise HTTPException(401, "Invalid or expired session")
+            if db.oidc_token_revoked(record["issuer"], record["token_jti"]):
+                raise HTTPException(401, "Session identity revoked")
+            principal = db.verified_membership(record["subject"])
+            if principal is None:
+                raise HTTPException(403, "Organization access denied")
+            if request.method.upper() not in ("GET", "HEAD", "OPTIONS"):
+                csrf = request.headers.get("x-csrf-token")
+                if not db.valid_browser_csrf(record["csrf_hash"], csrf):
+                    raise HTTPException(403, "Session CSRF verification failed")
+                origin = request.headers.get("origin")
+                expected = str(request.base_url).rstrip("/")
+                if origin is not None and origin != expected:
+                    raise HTTPException(403, "Untrusted request origin")
         limiter.check((principal.tenant_id, principal.user_id))
         return principal
 
@@ -80,6 +143,49 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
         if principal.role != "admin":
             raise HTTPException(status_code=403, detail="Admin permission required")
         return principal
+
+    @app.post("/api/v1/auth/session")
+    def start_browser_session(
+        request: Request, authorization: str | None = Header(default=None),
+        principal: Principal = Depends(current_principal),
+    ):
+        # Exchange a verified bearer for a fresh 15-minute server-side session.
+        # Browser PKCE/OIDC redirect orchestration is a separate engineering gate.
+        if oidc_verifier is None or not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(401, "Verified bearer required")
+        try:
+            identity = oidc_verifier.verify(authorization[7:])
+        except IdentityRejected:
+            raise HTTPException(401, "Invalid bearer token") from None
+        if db.oidc_token_revoked(identity.issuer, identity.token_id):
+            raise HTTPException(401, "Bearer token revoked")
+        # Session subject is re-authorized on each subsequent request.
+        cookie, csrf = db.issue_browser_session(
+            identity.issuer, identity.token_id, identity.subject, identity.expires_at
+        )
+        response = JSONResponse({"created": True, "csrf_token": csrf, "expires_in_seconds": 900})
+        response.set_cookie(
+            key=SESSION_COOKIE, value=cookie, max_age=900,
+            secure=True, httponly=True, samesite="strict", path="/",
+        )
+        db.audit(principal.tenant_id, principal.user_id, "session.create", "ok")
+        return response
+
+    @app.post("/api/v1/auth/logout")
+    def logout_browser_session(
+        request: Request, principal: Principal = Depends(current_principal),
+    ):
+        cookie = request.cookies.get(SESSION_COOKIE)
+        if cookie is None:
+            raise HTTPException(400, "Browser session required")
+        if not db.revoke_browser_session(cookie):
+            raise HTTPException(401, "Session expired")
+        db.audit(principal.tenant_id, principal.user_id, "session.logout", "ok")
+        response = JSONResponse({"logged_out": True})
+        response.delete_cookie(
+            SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="strict"
+        )
+        return response
 
     @app.get("/api/v1/health")
     def health():
@@ -91,6 +197,41 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
         return {"tenant_id": principal.tenant_id, "user_id": principal.user_id, "role": principal.role,
                 "llm_configured": bool(agent.client), "mcp_configured": bool(settings.mcp_url)}
 
+    @app.get("/api/v1/organization/members")
+    def list_org_members(principal: Principal = Depends(admin)):
+        return {"members": db.memberships(principal.tenant_id)}
+
+    @app.put("/api/v1/organization/members/{subject}")
+    def set_org_member(subject: str, payload: MembershipIn, principal: Principal = Depends(admin)):
+        if not re.fullmatch(r"[A-Za-z0-9._:@|+-]{1,128}", subject):
+            raise HTTPException(422, "Invalid identity subject")
+        db.upsert_membership(principal.tenant_id, subject, payload.role)
+        db.audit(principal.tenant_id, principal.user_id, "membership.upsert", "ok")
+        return {"saved": True}
+
+    @app.delete("/api/v1/organization/members/{subject}")
+    def remove_org_member(subject: str, principal: Principal = Depends(admin)):
+        if subject == principal.user_id:
+            raise HTTPException(409, "Self-revocation requires independent administrator")
+        removed = db.revoke_membership(principal.tenant_id, subject)
+        db.audit(principal.tenant_id, principal.user_id, "membership.revoke", "ok" if removed else "not_found")
+        return {"revoked": removed}
+
+    @app.post("/api/v1/auth/revoke-current")
+    def revoke_current(
+        authorization: str | None = Header(default=None),
+        principal: Principal = Depends(current_principal),
+    ):
+        if oidc_verifier is None or not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(400, "Only verified bearer tokens can be revoked here")
+        try:
+            identity = oidc_verifier.verify(authorization[7:])
+        except IdentityRejected:
+            raise HTTPException(401, "Invalid bearer token") from None
+        db.revoke_oidc_token(identity.issuer, identity.token_id, identity.expires_at)
+        db.audit(principal.tenant_id, principal.user_id, "auth.revoke", "ok")
+        return {"revoked": True}
+
     @app.post("/api/v1/documents", status_code=201)
     def add_document(payload: DocumentIn, principal: Principal = Depends(admin)):
         doc_id, chunks = db.ingest(principal.tenant_id, payload.title, payload.text)
@@ -99,13 +240,88 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
 
     @app.get("/api/v1/documents")
     def list_documents(principal: Principal = Depends(current_principal)):
-        return {"documents": db.documents(principal.tenant_id)}
+        return {"documents": db.documents(principal.tenant_id, principal.user_id, principal.role)}
+
+    @app.put("/api/v1/documents/{document_id}/visibility/{visibility}")
+    def change_document_visibility(
+        document_id: str, visibility: Literal["tenant", "restricted"],
+        principal: Principal = Depends(admin),
+    ):
+        if not db.set_document_visibility(principal.tenant_id, document_id, visibility):
+            raise HTTPException(404, "Document not found")
+        db.audit(principal.tenant_id, principal.user_id, "document.visibility", "ok")
+        return {"visibility": visibility}
+
+    @app.put("/api/v1/documents/{document_id}/grants/{subject}")
+    def add_document_grant(
+        document_id: str, subject: str, principal: Principal = Depends(admin),
+    ):
+        if not re.fullmatch(r"[A-Za-z0-9._:@|+-]{1,128}", subject):
+            raise HTTPException(422, "Invalid identity subject")
+        try:
+            found = db.grant_document_read(principal.tenant_id, document_id, subject)
+        except ValueError:
+            raise HTTPException(409, "Active organization membership required") from None
+        if not found:
+            raise HTTPException(404, "Document not found")
+        db.audit(principal.tenant_id, principal.user_id, "document.grant_read", "ok")
+        return {"granted": True}
+
+    @app.delete("/api/v1/documents/{document_id}/grants/{subject}")
+    def remove_document_grant(
+        document_id: str, subject: str, principal: Principal = Depends(admin),
+    ):
+        removed = db.revoke_document_read(principal.tenant_id, document_id, subject)
+        db.audit(principal.tenant_id, principal.user_id, "document.revoke_read", "ok")
+        return {"revoked": removed}
+
+    @app.put("/api/v1/documents/{document_id}")
+    def update_document(
+        document_id: str, payload: DocumentIn,
+        principal: Principal = Depends(current_principal),
+    ):
+        updated = db.update_document(
+            principal.tenant_id, document_id, payload.title, payload.text,
+            principal.user_id, principal.role,
+        )
+        if updated is None:
+            raise HTTPException(404 if principal.role == "admin" else 403,
+                                "Document unavailable")
+        db.audit(principal.tenant_id, principal.user_id, "document.update", "ok")
+        return {"updated": True, "chunks": updated}
+
+    @app.put("/api/v1/documents/{document_id}/actions/{permission}/{subject}")
+    def grant_document_action(
+        document_id: str, permission: Literal["write", "delete"], subject: str,
+        principal: Principal = Depends(admin),
+    ):
+        if not re.fullmatch(r"[A-Za-z0-9._:@|+-]{1,128}", subject):
+            raise HTTPException(422, "Invalid identity subject")
+        try:
+            found = db.grant_document_action(principal.tenant_id, document_id, subject, permission)
+        except ValueError:
+            raise HTTPException(409, "Active organization membership required") from None
+        if not found:
+            raise HTTPException(404, "Document not found")
+        db.audit(principal.tenant_id, principal.user_id, "document.action_grant", "ok")
+        return {"granted": True}
+
+    @app.delete("/api/v1/documents/{document_id}/actions/{permission}/{subject}")
+    def revoke_document_action(
+        document_id: str, permission: Literal["write", "delete"], subject: str,
+        principal: Principal = Depends(admin),
+    ):
+        revoked = db.revoke_document_action(principal.tenant_id, document_id, subject, permission)
+        db.audit(principal.tenant_id, principal.user_id, "document.action_revoke", "ok")
+        return {"revoked": revoked}
 
     @app.delete("/api/v1/documents/{document_id}")
-    def delete_document(document_id: str, principal: Principal = Depends(admin)):
-        # Do not disclose ownership of another tenant's documents.
-        if not db.delete_document(principal.tenant_id, document_id):
-            raise HTTPException(404, "Document not found")
+    def delete_document(document_id: str, principal: Principal = Depends(current_principal)):
+        if not db.delete_document(
+            principal.tenant_id, document_id, principal.user_id, principal.role
+        ):
+            raise HTTPException(404 if principal.role == "admin" else 403,
+                                "Document unavailable")
         db.audit(principal.tenant_id, principal.user_id, "document.delete", "ok")
         return {"deleted": True}
 

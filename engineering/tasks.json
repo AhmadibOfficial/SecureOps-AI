@@ -3,11 +3,20 @@
   "program": "Autonomous Engineering Programme",
   "repository": "AhmadibOfficial/SecureOps-AI",
   "release_authorization": "NO_GO",
-  "status_updated": "2026-12-13",
+  "status_updated": "2026-12-14",
   "policy": {
     "change_control": "Dedicated feature branches and draft pull requests",
     "autonomous_scope": "Source code, synthetic tests, technical documentation, non-privileged CI, static analysis, dependency reviews",
-    "human_approval_required": ["merge", "production deployment", "live secrets", "client data", "provider contract", "paid infrastructure", "public access", "security exceptions"],
+    "human_approval_required": [
+      "merge",
+      "production deployment",
+      "live secrets",
+      "client data",
+      "provider contract",
+      "paid infrastructure",
+      "public access",
+      "security exceptions"
+    ],
     "ui_colors": "Black, white, and neutral gray only",
     "secrets": "No AI access to secret files, client records, or production environment",
     "verification": "Do not claim an acceptance gate passed without reproducible test or deployment evidence"
@@ -18,72 +27,141 @@
       "title": "Live LLM, MCP and adversarial acceptance",
       "status": "pending_live_acceptance",
       "dependency": [],
-      "evidence": ["https://github.com/AhmadibOfficial/SecureOps-AI/actions/runs/41566880167", "https://github.com/AhmadibOfficial/SecureOps-AI/pull/1"],
-      "remaining": ["Provider-funded live Responses API tool call acceptance with synthetic fixtures", "Record traces without prompts, credentials or PII", "Independent code review before merge"]
+      "evidence": [
+        "https://github.com/AhmadibOfficial/SecureOps-AI/actions/runs/41566880167",
+        "https://github.com/AhmadibOfficial/SecureOps-AI/pull/1"
+      ],
+      "remaining": [
+        "Provider-funded live Responses API tool call acceptance with synthetic fixtures",
+        "Record traces without prompts, credentials or PII",
+        "Independent code review before merge"
+      ]
     },
     {
       "id": "SEC-003",
       "title": "AI engineering confidentiality and supply-chain review",
       "status": "pending_human_review",
-      "dependency": ["SEC-002"],
-      "evidence": ["https://github.com/AhmadibOfficial/SecureOps-AI/actions/runs/41569905053", "https://github.com/AhmadibOfficial/SecureOps-AI/pull/2"],
-      "remaining": ["Enforce GitHub approval and status-check branch rules", "Validate provider processing and retention agreements", "Independent human review before merge"]
+      "dependency": [
+        "SEC-002"
+      ],
+      "evidence": [
+        "https://github.com/AhmadibOfficial/SecureOps-AI/actions/runs/41569905053",
+        "https://github.com/AhmadibOfficial/SecureOps-AI/pull/2"
+      ],
+      "remaining": [
+        "Enforce GitHub approval and status-check branch rules",
+        "Validate provider processing and retention agreements",
+        "Independent human review before merge"
+      ]
     },
     {
       "id": "SEC-004",
       "title": "Tenant-isolated document lifecycle",
       "status": "in_review",
-      "dependency": ["SEC-003"],
+      "dependency": [
+        "SEC-003"
+      ],
       "evidence": [],
-      "remaining": ["Verify admin-only deletion, FTS index cleanup, tenant isolation and audit records in CI", "Review database lifecycle and privacy implications", "Human approval before merge"]
+      "remaining": [
+        "Verify admin-only deletion, FTS index cleanup, tenant isolation and audit records in CI",
+        "Review database lifecycle and privacy implications",
+        "Human approval before merge"
+      ]
     },
     {
       "id": "SEC-005",
       "title": "Production identity and organization authorization",
-      "status": "planned",
-      "dependency": ["SEC-004"],
-      "evidence": [],
-      "remaining": ["OIDC and session design", "Scoped RBAC and granular document permissions", "Key rotation and account recovery", "Distributed quota and abuse controls"]
+      "status": "in_progress",
+      "dependency": [
+        "SEC-004"
+      ],
+      "evidence": [
+        "https://github.com/AhmadibOfficial/SecureOps-AI/issues/5"
+      ],
+      "remaining": [
+        "Review provider-independent JWT verification against approved OIDC vendor and real JWKS rotation procedure",
+        "Granular document permission model and multi-organization session binding",
+        "Distributed quota and browser PKCE sessions",
+        "Run security CI and independent review before merge",
+        "Verify production identities and provider terms before live use"
+      ]
     },
     {
       "id": "SEC-006",
       "title": "RAG fidelity and evaluation engineering",
       "status": "planned",
-      "dependency": ["SEC-004"],
+      "dependency": [
+        "SEC-004"
+      ],
       "evidence": [],
-      "remaining": ["Tenant-filtered hybrid/semantic retrieval", "Versioned documents and provenance", "Synthetic query evaluation corpus", "Retrieval and citation quality thresholds"]
+      "remaining": [
+        "Tenant-filtered hybrid/semantic retrieval",
+        "Versioned documents and provenance",
+        "Synthetic query evaluation corpus",
+        "Retrieval and citation quality thresholds"
+      ]
     },
     {
       "id": "SEC-007",
       "title": "Confidential memory and data retention",
       "status": "planned",
-      "dependency": ["SEC-005"],
+      "dependency": [
+        "SEC-005"
+      ],
       "evidence": [],
-      "remaining": ["Encryption and tenant-key management design", "Automated retention and deletion", "Encrypted backup and restoration testing", "Privacy assessment and access audit"]
+      "remaining": [
+        "Encryption and tenant-key management design",
+        "Automated retention and deletion",
+        "Encrypted backup and restoration testing",
+        "Privacy assessment and access audit"
+      ]
     },
     {
       "id": "SEC-008",
       "title": "Reliability, observability and controlled integrations",
       "status": "planned",
-      "dependency": ["SEC-005", "SEC-006"],
+      "dependency": [
+        "SEC-005",
+        "SEC-006"
+      ],
       "evidence": [],
-      "remaining": ["Health/readiness checks, failure isolation and retries", "Quota, concurrency, and latency tests", "Safe metrics and telemetry", "Integration contract, MCP auth and egress governance"]
+      "remaining": [
+        "Health/readiness checks, failure isolation and retries",
+        "Quota, concurrency, and latency tests",
+        "Safe metrics and telemetry",
+        "Integration contract, MCP auth and egress governance"
+      ]
     },
     {
       "id": "SEC-009",
       "title": "Secure staging and operational verification",
       "status": "planned",
-      "dependency": ["SEC-007", "SEC-008"],
+      "dependency": [
+        "SEC-007",
+        "SEC-008"
+      ],
       "evidence": [],
-      "remaining": ["Isolated staging environment", "End-to-end access and adversarial testing", "Dependency/SBOM and build provenance", "Backup recovery and incident response exercise"]
+      "remaining": [
+        "Isolated staging environment",
+        "End-to-end access and adversarial testing",
+        "Dependency/SBOM and build provenance",
+        "Backup recovery and incident response exercise"
+      ]
     },
     {
       "id": "SEC-010",
       "title": "Release assurance and production authorization",
       "status": "planned",
-      "dependency": ["SEC-009"],
+      "dependency": [
+        "SEC-009"
+      ],
       "evidence": [],
-      "remaining": ["Independent security review", "Document residual risks and acceptance", "Verify provider contractual safeguards", "Formal approval for production deployment"]
+      "remaining": [
+        "Independent security review",
+        "Document residual risks and acceptance",
+        "Verify provider contractual safeguards",
+        "Formal approval for production deployment"
+      ]
     }
   ]
 }

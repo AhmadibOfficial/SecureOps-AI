@@ -21,6 +21,10 @@ class Settings:
     model: str = "gpt-4.1-mini"
     mcp_url: str = ""
     environment: str = "development"
+    oidc_issuer: str = ""
+    oidc_audience: str = ""
+    oidc_jwks_json: str = ""
+    redis_url: str = ""
 
 
 def validate_mcp_url(url: str) -> None:
@@ -63,8 +67,18 @@ def load_settings() -> Settings:
     mcp = os.getenv("MCP_URL", "").strip()
     validate_mcp_url(mcp)
     environment = os.getenv("APP_ENV", "development")
-    if environment == "production" and not keys:
-        raise ValueError("Production requires configured API keys")
+    if environment not in {"development", "staging", "production"}:
+        raise ValueError("Unknown deployment environment")
+    oidc_issuer = os.getenv("OIDC_ISSUER", "").strip()
+    oidc_audience = os.getenv("OIDC_AUDIENCE", "").strip()
+    oidc_jwks_json = os.getenv("OIDC_JWKS_JSON", "").strip()
+    if environment != "development" and not (oidc_issuer and oidc_audience and oidc_jwks_json):
+        raise ValueError("Production requires verified OIDC provider settings")
+    if any((oidc_issuer, oidc_audience, oidc_jwks_json)) and not all((oidc_issuer, oidc_audience, oidc_jwks_json)):
+        raise ValueError("Incomplete OIDC provider configuration")
+    redis_url = os.getenv("REDIS_URL", "").strip()
+    if environment != "development" and not redis_url:
+        raise ValueError("Non-development environments require centralized quotas")
     return Settings(
         db_path=os.getenv("APP_DB_PATH", "./data/secureops.db"),
         auth_keys=keys,
@@ -72,4 +86,8 @@ def load_settings() -> Settings:
         model=os.getenv("OPENAI_MODEL", "gpt-4.1-mini"),
         mcp_url=mcp,
         environment=environment,
+        oidc_issuer=oidc_issuer,
+        oidc_audience=oidc_audience,
+        oidc_jwks_json=oidc_jwks_json,
+        redis_url=redis_url,
     )

@@ -93,7 +93,7 @@ class Agent:
             query = args.get("query")
             if not isinstance(query, str) or len(query) > 200 or not query.strip():
                 return {"error": "Invalid search query"}
-            rows = self.db.search(principal.tenant_id, query)
+            rows = self.db.search(principal.tenant_id, query, user_id=principal.user_id, role=principal.role)
             sources[:] = self.sources_from_rows(rows, sources)
             return {"results": [
                 {"citation": next(s["citation"] for s in sources if s["chunk_id"] == r["chunk_id"]),
@@ -110,7 +110,7 @@ class Agent:
         return {"error": "Tool denied by allowlist"}
 
     async def answer(self, principal: Principal, question: str) -> dict:
-        rows = self.db.search(principal.tenant_id, question)
+        rows = self.db.search(principal.tenant_id, question, user_id=principal.user_id, role=principal.role)
         sources = self.sources_from_rows(rows)
         retrieved = [{"citation": s["citation"], "title": s["title"], "text": s["content"]} for s in sources]
         if self.client is None:
