@@ -58,7 +58,7 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
     agent = agent or Agent(db, settings)
     limiter = RateLimiter()
     oidc_verifier = OIDCVerifier(settings) if settings.oidc_issuer else None
-    if settings.environment == "production" and oidc_verifier is None:
+    if settings.environment != "development" and oidc_verifier is None:
         raise ValueError("Production requires verified OIDC authentication")
     app = FastAPI(title="SecureOps AI", version="0.1.0", docs_url="/api/docs", redoc_url=None)
     app.state.db = db
@@ -85,7 +85,7 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
         x_api_key: str | None = Header(default=None),
         authorization: str | None = Header(default=None),
     ) -> Principal:
-        if authorization is not None or settings.environment == "production":
+        if authorization is not None or settings.environment != "development":
             if x_api_key is not None or oidc_verifier is None:
                 raise HTTPException(status_code=401, detail="Invalid authentication method")
             if not authorization or not authorization.startswith("Bearer "):

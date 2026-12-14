@@ -66,10 +66,12 @@ def load_settings() -> Settings:
     mcp = os.getenv("MCP_URL", "").strip()
     validate_mcp_url(mcp)
     environment = os.getenv("APP_ENV", "development")
+    if environment not in {"development", "staging", "production"}:
+        raise ValueError("Unknown deployment environment")
     oidc_issuer = os.getenv("OIDC_ISSUER", "").strip()
     oidc_audience = os.getenv("OIDC_AUDIENCE", "").strip()
     oidc_jwks_json = os.getenv("OIDC_JWKS_JSON", "").strip()
-    if environment == "production" and not (oidc_issuer and oidc_audience and oidc_jwks_json):
+    if environment != "development" and not (oidc_issuer and oidc_audience and oidc_jwks_json):
         raise ValueError("Production requires verified OIDC provider settings")
     if any((oidc_issuer, oidc_audience, oidc_jwks_json)) and not all((oidc_issuer, oidc_audience, oidc_jwks_json)):
         raise ValueError("Incomplete OIDC provider configuration")

@@ -222,3 +222,18 @@ def test_grant_cannot_cross_tenants_and_revoke_removes_access(identity_env):
         assert app.state.db.search("alpha", "Distinctive restricted report",
                                    user_id="reader-one") == []
         assert client.get("/api/v1/me", headers=_auth(sign("reader-one"))).status_code == 403
+
+
+def test_staging_does_not_fall_back_to_static_keys(identity_env):
+    _, sign, settings, _ = identity_env
+    stage = Settings(db_path=settings.db_path, auth_keys=settings.auth_keys,
+                     environment="staging", oidc_issuer=settings.oidc_issuer,
+                     oidc_audience=settings.oidc_audience,
+                     oidc_jwks_json=settings.oidc_jwks_json)
+    app = create_app(stage)
+    app.state.db.upsert_membership("alpha", "alice", "reader")
+    with TestClient(app) as client:
+        assert client.get("/api/v1/me", headers={
+            "X-API-Key": "development-key-which-is-not-a-production-secret"
+        }).status_code == 401
+        assert client.get("/api/v1/me", headers=_auth(sign())).status_code == 200
