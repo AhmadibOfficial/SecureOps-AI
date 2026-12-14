@@ -102,7 +102,10 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
         else:
             # API keys remain available only in the controlled development environment.
             principal = resolve_key(settings, x_api_key)
-        limiter.check((principal.tenant_id, principal.user_id))
+        if settings.environment == "development":
+            limiter.check((principal.tenant_id, principal.user_id))
+        elif not db.consume_shared_quota(principal.tenant_id, principal.user_id):
+            raise HTTPException(status_code=429, detail="Rate limit reached; try again soon")
         return principal
 
     def admin(principal: Principal = Depends(current_principal)) -> Principal:

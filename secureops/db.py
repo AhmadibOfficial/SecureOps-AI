@@ -67,6 +67,13 @@ class Database:
                 CREATE INDEX IF NOT EXISTS idx_document_read_grants
                     ON document_read_grants(tenant_id,user_id,doc_id);
                 CREATE INDEX IF NOT EXISTS idx_docs_tenant ON documents(tenant_id);
+                CREATE TABLE IF NOT EXISTS request_quotas (
+                    tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    window_start INTEGER NOT NULL,
+                    requests INTEGER NOT NULL CHECK (requests >= 0),
+                    PRIMARY KEY (tenant_id, user_id, window_start)
+                );
                 CREATE INDEX IF NOT EXISTS idx_chunks_tenant ON chunks(tenant_id);
             """)
 
@@ -413,3 +420,42 @@ class Database:
                 con.execute("INSERT INTO chunks_fts(rowid,content) VALUES (?,?)",
                             (cursor.lastrowid, content))
             return len(chunks)
+
+
+    def consume_shared_quota(
+        self, tenant: str, user: str, max_requests: int = 40,
+        window: int = 60, now: int | None = None,
+    ) -> bool:
+        """Atomic fixed-window quota across processes sharing this SQLite database.
+
+        IMPORTANT: This is not a multi-host globally distributed quota service.
+        """
+        if max_requests <= 0 or window <= 0 or not tenant or not user:
+            raise ValueError("Invalid quota configuration")
+        instant = int(time.time()) if now is None else int(now)
+        bucket = instant - (instant % window)
+        with self.connection() as con:
+            con.execute("BEGIN IMMEDIATE")
+            cursor = con.execute("""
+                INSERT INTO request_quotas (tenant_id,user_id,window_start,requests)
+                VALUES (?,?,?,1)
+                ON CONFLICT(tenant_id,user_id,window_start) DO UPDATE SET
+                    requests = requests + 1
+                WHERE requests < ?
+            """, (tenant, user, bucket, max_requests))
+            return cursor.rowcount == 1
+
+    def prune_expired_quota_buckets(
+        self, before: int, max_rows: int = 1000,
+    ) -> int:
+        """Delete bounded historical counters only; never purge active windows."""
+        if not 1 <= max_rows <= 10000:
+            raise ValueError("Invalid pruning limit")
+        with self.connection() as con:
+            cursor = con.execute("""
+                DELETE FROM request_quotas WHERE rowid IN (
+                    SELECT rowid FROM request_quotas WHERE window_start < ?
+                    ORDER BY window_start LIMIT ?
+                )
+            """, (before, max_rows))
+            return cursor.rowcount
