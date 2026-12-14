@@ -24,6 +24,7 @@ class Settings:
     oidc_issuer: str = ""
     oidc_audience: str = ""
     oidc_jwks_json: str = ""
+    redis_url: str = ""
 
 
 def validate_mcp_url(url: str) -> None:
@@ -75,6 +76,9 @@ def load_settings() -> Settings:
         raise ValueError("Production requires verified OIDC provider settings")
     if any((oidc_issuer, oidc_audience, oidc_jwks_json)) and not all((oidc_issuer, oidc_audience, oidc_jwks_json)):
         raise ValueError("Incomplete OIDC provider configuration")
+    redis_url = os.getenv("REDIS_URL", "").strip()
+    if environment != "development" and not redis_url:
+        raise ValueError("Non-development environments require centralized quotas")
     return Settings(
         db_path=os.getenv("APP_DB_PATH", "./data/secureops.db"),
         auth_keys=keys,
@@ -85,4 +89,5 @@ def load_settings() -> Settings:
         oidc_issuer=oidc_issuer,
         oidc_audience=oidc_audience,
         oidc_jwks_json=oidc_jwks_json,
+        redis_url=redis_url,
     )

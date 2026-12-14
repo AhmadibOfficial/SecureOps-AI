@@ -10,8 +10,22 @@ from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
 from secureops.api import create_app
+from secureops.limiting import RedisQuotaLimiter
 from secureops.config import Principal, Settings
 from secureops.identity import OIDCVerifier, IdentityRejected
+
+
+class SyntheticRedis:
+    """Synthetic shared state for deterministic tests, not a live Redis instance."""
+    def __init__(self):
+        self.counts = {}
+        self.keys_seen = []
+
+    def eval(self, script, keys, key, ttl_ms):
+        assert keys == 1 and "PEXPIRE" in script and ttl_ms > 0
+        self.keys_seen.append(key)
+        self.counts[key] = self.counts.get(key, 0) + 1
+        return self.counts[key]
 
 
 ISSUER = "https://identity.example.test/"
@@ -159,7 +173,7 @@ def test_production_does_not_allow_legacy_api_keys(identity_env):
                     environment="production", oidc_issuer=settings.oidc_issuer,
                     oidc_audience=settings.oidc_audience,
                     oidc_jwks_json=settings.oidc_jwks_json)
-    app = create_app(prod)
+    app = create_app(prod, quota_limiter=RedisQuotaLimiter(SyntheticRedis()))
     app.state.db.upsert_membership("alpha","alice","reader")
     with TestClient(app) as client:
         assert client.get("/api/v1/me", headers={
@@ -230,7 +244,7 @@ def test_staging_does_not_fall_back_to_static_keys(identity_env):
                      environment="staging", oidc_issuer=settings.oidc_issuer,
                      oidc_audience=settings.oidc_audience,
                      oidc_jwks_json=settings.oidc_jwks_json)
-    app = create_app(stage)
+    app = create_app(stage, quota_limiter=RedisQuotaLimiter(SyntheticRedis()))
     app.state.db.upsert_membership("alpha", "alice", "reader")
     with TestClient(app) as client:
         assert client.get("/api/v1/me", headers={
@@ -398,3 +412,48 @@ def test_browser_session_does_not_accept_legacy_dev_key(identity_env):
             "X-API-Key": "development-key-which-is-not-a-production-secret"
         })
         assert resp.status_code == 401
+
+
+def test_shared_redis_quota_is_atomic_across_worker_adapters():
+    from fastapi import HTTPException
+    store = SyntheticRedis()
+    worker_a = RedisQuotaLimiter(store, max_requests=2, window=30)
+    worker_b = RedisQuotaLimiter(store, max_requests=2, window=30)
+    worker_a.check(("alpha", "person-one"))
+    worker_b.check(("alpha", "person-one"))
+    with pytest.raises(HTTPException) as blocked:
+        worker_a.check(("alpha", "person-one"))
+    assert blocked.value.status_code == 429
+    worker_b.check(("beta", "person-one"))
+    assert all("person-one" not in key and "alpha" not in key for key in store.keys_seen)
+
+
+def test_shared_quota_fails_closed_when_backend_unavailable():
+    from fastapi import HTTPException
+    class Down:
+        def eval(self, *_):
+            raise OSError("synthetic service down")
+    limiter = RedisQuotaLimiter(Down(), max_requests=1)
+    with pytest.raises(HTTPException) as failure:
+        limiter.check(("alpha", "person"))
+    assert failure.value.status_code == 503
+    assert "synthetic" not in str(failure.value.detail)
+
+
+def test_staging_requires_shared_quota_backend(identity_env):
+    _, _, settings, _ = identity_env
+    stage = Settings(db_path=settings.db_path, auth_keys=settings.auth_keys,
+                     environment="staging", oidc_issuer=settings.oidc_issuer,
+                     oidc_audience=settings.oidc_audience,
+                     oidc_jwks_json=settings.oidc_jwks_json)
+    with pytest.raises(ValueError):
+        create_app(stage)
+
+
+def test_shared_quota_url_requires_tls_without_unsafe_options():
+    for value in ("redis://localhost:6379/0",
+                  "rediss://cache.example.test:6380/0?ssl_cert_reqs=none",
+                  "rediss://cache.example.test/0",
+                  "rediss://cache.example.test:6380/0#fragment"):
+        with pytest.raises(ValueError):
+            RedisQuotaLimiter.from_url(value)

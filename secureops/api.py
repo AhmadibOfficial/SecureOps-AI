@@ -12,6 +12,7 @@ from pydantic import BaseModel, Field
 from .agent import Agent
 from .auth import resolve_key
 from .identity import OIDCVerifier, IdentityRejected
+from .limiting import RedisQuotaLimiter
 from .config import Principal, Settings, load_settings
 from .db import Database
 
@@ -54,11 +55,17 @@ class RateLimiter:
             q.append(now)
 
 
-def create_app(settings: Settings | None = None, agent: Agent | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, agent: Agent | None = None,
+               quota_limiter=None) -> FastAPI:
     settings = settings or load_settings()
     db = Database(settings.db_path)
     agent = agent or Agent(db, settings)
-    limiter = RateLimiter()
+    if settings.environment != "development":
+        limiter = quota_limiter if quota_limiter is not None else RedisQuotaLimiter.from_url(settings.redis_url)
+        if not isinstance(limiter, RedisQuotaLimiter):
+            raise ValueError("Non-development environments require a shared quota backend")
+    else:
+        limiter = quota_limiter if quota_limiter is not None else RateLimiter()
     oidc_verifier = OIDCVerifier(settings) if settings.oidc_issuer else None
     if settings.environment != "development" and oidc_verifier is None:
         raise ValueError("Production requires verified OIDC authentication")
@@ -88,6 +95,9 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
         x_api_key: str | None = Header(default=None),
         authorization: str | None = Header(default=None),
     ) -> Principal:
+        # Centralized unauthenticated throttle prevents invalid-token floods.
+        if settings.environment != "development":
+            limiter.check(("preauth", request.client.host if request.client else "unknown"))
         if authorization is not None:
             if x_api_key is not None or oidc_verifier is None:
                 raise HTTPException(401, "Invalid authentication method")
