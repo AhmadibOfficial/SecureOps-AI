@@ -346,3 +346,55 @@ def test_operator_approved_jwks_is_bounded(identity_env):
     with pytest.raises(ValueError):
         verifier.replace_trusted_jwks(" " * 20001)
     assert verifier.keys
+
+
+def test_browser_session_cookie_csrf_logout_and_revocation(identity_env):
+    app, sign, _, _ = identity_env
+    app.state.db.upsert_membership("alpha", "alice", "reader")
+    with TestClient(app, base_url="https://testserver") as client:
+        bearer = _auth(sign())
+        created = client.post("/api/v1/auth/session", headers=bearer)
+        assert created.status_code == 200
+        csrf = created.json()["csrf_token"]
+        assert csrf
+        header = created.headers["set-cookie"].lower()
+        assert "__host-secureops_session=" in header
+        assert "secure" in header and "httponly" in header
+        assert "samesite=strict" in header and "path=/" in header
+        assert client.get("/api/v1/me").status_code == 200
+        assert client.put("/api/v1/memory/style",
+                          json={"value": "Short answers"}).status_code == 403
+        assert client.put("/api/v1/memory/style",
+                          headers={"X-CSRF-Token": "different"},
+                          json={"value": "Short answers"}).status_code == 403
+        assert client.put("/api/v1/memory/style",
+                          headers={"X-CSRF-Token": csrf,
+                                   "Origin": "https://untrusted.example.test"},
+                          json={"value": "Short answers"}).status_code == 403
+        okay = client.put("/api/v1/memory/style",
+                          headers={"X-CSRF-Token": csrf,
+                                   "Origin": "https://testserver"},
+                          json={"value": "Short answers"})
+        assert okay.status_code == 200
+        assert client.post("/api/v1/auth/logout",
+                           headers={"X-CSRF-Token": csrf}).status_code == 200
+        assert client.get("/api/v1/me").status_code == 401
+
+
+def test_browser_session_denied_after_membership_revoked(identity_env):
+    app, sign, _, _ = identity_env
+    app.state.db.upsert_membership("alpha", "alice", "reader")
+    with TestClient(app, base_url="https://testserver") as client:
+        assert client.post("/api/v1/auth/session", headers=_auth(sign())).status_code == 200
+        assert client.get("/api/v1/me").status_code == 200
+        app.state.db.revoke_membership("alpha", "alice")
+        assert client.get("/api/v1/me").status_code == 403
+
+
+def test_browser_session_does_not_accept_legacy_dev_key(identity_env):
+    app, _, _, _ = identity_env
+    with TestClient(app, base_url="https://testserver") as client:
+        resp = client.post("/api/v1/auth/session", headers={
+            "X-API-Key": "development-key-which-is-not-a-production-secret"
+        })
+        assert resp.status_code == 401

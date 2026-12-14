@@ -6,7 +6,7 @@ import re
 from typing import Literal
 from threading import Lock
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .agent import Agent
@@ -14,6 +14,8 @@ from .auth import resolve_key
 from .identity import OIDCVerifier, IdentityRejected
 from .config import Principal, Settings, load_settings
 from .db import Database
+
+SESSION_COOKIE = "__Host-secureops_session"
 
 
 class DocumentIn(BaseModel):
@@ -82,26 +84,48 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
         return response
 
     def current_principal(
+        request: Request,
         x_api_key: str | None = Header(default=None),
         authorization: str | None = Header(default=None),
     ) -> Principal:
-        if authorization is not None or settings.environment != "development":
+        if authorization is not None:
             if x_api_key is not None or oidc_verifier is None:
-                raise HTTPException(status_code=401, detail="Invalid authentication method")
-            if not authorization or not authorization.startswith("Bearer "):
-                raise HTTPException(status_code=401, detail="Bearer token required")
+                raise HTTPException(401, "Invalid authentication method")
+            if not authorization.startswith("Bearer "):
+                raise HTTPException(401, "Bearer token required")
             try:
                 identity = oidc_verifier.verify(authorization[7:])
             except IdentityRejected:
-                raise HTTPException(status_code=401, detail="Invalid bearer token") from None
+                raise HTTPException(401, "Invalid bearer token") from None
             if db.oidc_token_revoked(identity.issuer, identity.token_id):
-                raise HTTPException(status_code=401, detail="Bearer token revoked")
+                raise HTTPException(401, "Bearer token revoked")
             principal = db.verified_membership(identity.subject)
             if principal is None:
-                raise HTTPException(status_code=403, detail="Organization access denied")
-        else:
-            # API keys remain available only in the controlled development environment.
+                raise HTTPException(403, "Organization access denied")
+        elif x_api_key is not None:
+            if settings.environment != "development":
+                raise HTTPException(401, "Legacy authentication disabled")
             principal = resolve_key(settings, x_api_key)
+        else:
+            if oidc_verifier is None:
+                raise HTTPException(401, "Authentication required")
+            cookie = request.cookies.get(SESSION_COOKIE)
+            record = db.lookup_browser_session(cookie)
+            if record is None or record["issuer"] != oidc_verifier.issuer:
+                raise HTTPException(401, "Invalid or expired session")
+            if db.oidc_token_revoked(record["issuer"], record["token_jti"]):
+                raise HTTPException(401, "Session identity revoked")
+            principal = db.verified_membership(record["subject"])
+            if principal is None:
+                raise HTTPException(403, "Organization access denied")
+            if request.method.upper() not in ("GET", "HEAD", "OPTIONS"):
+                csrf = request.headers.get("x-csrf-token")
+                if not db.valid_browser_csrf(record["csrf_hash"], csrf):
+                    raise HTTPException(403, "Session CSRF verification failed")
+                origin = request.headers.get("origin")
+                expected = str(request.base_url).rstrip("/")
+                if origin is not None and origin != expected:
+                    raise HTTPException(403, "Untrusted request origin")
         limiter.check((principal.tenant_id, principal.user_id))
         return principal
 
@@ -109,6 +133,49 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
         if principal.role != "admin":
             raise HTTPException(status_code=403, detail="Admin permission required")
         return principal
+
+    @app.post("/api/v1/auth/session")
+    def start_browser_session(
+        request: Request, authorization: str | None = Header(default=None),
+        principal: Principal = Depends(current_principal),
+    ):
+        # Exchange a verified bearer for a fresh 15-minute server-side session.
+        # Browser PKCE/OIDC redirect orchestration is a separate engineering gate.
+        if oidc_verifier is None or not authorization or not authorization.startswith("Bearer "):
+            raise HTTPException(401, "Verified bearer required")
+        try:
+            identity = oidc_verifier.verify(authorization[7:])
+        except IdentityRejected:
+            raise HTTPException(401, "Invalid bearer token") from None
+        if db.oidc_token_revoked(identity.issuer, identity.token_id):
+            raise HTTPException(401, "Bearer token revoked")
+        # Session subject is re-authorized on each subsequent request.
+        cookie, csrf = db.issue_browser_session(
+            identity.issuer, identity.token_id, identity.subject, identity.expires_at
+        )
+        response = JSONResponse({"created": True, "csrf_token": csrf, "expires_in_seconds": 900})
+        response.set_cookie(
+            key=SESSION_COOKIE, value=cookie, max_age=900,
+            secure=True, httponly=True, samesite="strict", path="/",
+        )
+        db.audit(principal.tenant_id, principal.user_id, "session.create", "ok")
+        return response
+
+    @app.post("/api/v1/auth/logout")
+    def logout_browser_session(
+        request: Request, principal: Principal = Depends(current_principal),
+    ):
+        cookie = request.cookies.get(SESSION_COOKIE)
+        if cookie is None:
+            raise HTTPException(400, "Browser session required")
+        if not db.revoke_browser_session(cookie):
+            raise HTTPException(401, "Session expired")
+        db.audit(principal.tenant_id, principal.user_id, "session.logout", "ok")
+        response = JSONResponse({"logged_out": True})
+        response.delete_cookie(
+            SESSION_COOKIE, path="/", secure=True, httponly=True, samesite="strict"
+        )
+        return response
 
     @app.get("/api/v1/health")
     def health():

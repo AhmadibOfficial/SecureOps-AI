@@ -1,6 +1,8 @@
 """SQLite persistence with tenant isolation implemented in every query."""
 import re
 import hashlib
+import hmac
+import secrets
 import sqlite3
 import time
 import uuid
@@ -44,6 +46,16 @@ class Database:
                 CREATE TABLE IF NOT EXISTS revoked_oidc_tokens (
                     digest TEXT PRIMARY KEY, expires_at INTEGER NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS browser_sessions (
+                    session_hash TEXT PRIMARY KEY,
+                    csrf_hash TEXT NOT NULL,
+                    issuer TEXT NOT NULL,
+                    token_jti TEXT NOT NULL,
+                    subject TEXT NOT NULL,
+                    expires_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_browser_sessions_exp
+                    ON browser_sessions(expires_at);
                 CREATE TABLE IF NOT EXISTS document_visibility (
                     doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
                     tenant_id TEXT NOT NULL,
@@ -413,3 +425,47 @@ class Database:
                 con.execute("INSERT INTO chunks_fts(rowid,content) VALUES (?,?)",
                             (cursor.lastrowid, content))
             return len(chunks)
+
+    def issue_browser_session(self, issuer: str, jti: str, subject: str,
+                              token_expiry: int) -> tuple[str, str]:
+        """Issue fresh, independent high-entropy cookie and CSRF bearer values."""
+        now = int(time.time())
+        expiry = min(now + 900, token_expiry)
+        if expiry <= now:
+            raise ValueError("Identity has expired")
+        cookie = secrets.token_urlsafe(32)
+        csrf = secrets.token_urlsafe(32)
+        with self.connection() as con:
+            con.execute("DELETE FROM browser_sessions WHERE expires_at<=?", (now,))
+            con.execute("""INSERT INTO browser_sessions VALUES (?,?,?,?,?,?)""", (
+                hashlib.sha256(cookie.encode()).hexdigest(),
+                hashlib.sha256(csrf.encode()).hexdigest(),
+                issuer, jti, subject, expiry,
+            ))
+        return cookie, csrf
+
+    def lookup_browser_session(self, cookie: str) -> dict | None:
+        if not isinstance(cookie, str) or not 24 <= len(cookie) <= 256:
+            return None
+        digest = hashlib.sha256(cookie.encode()).hexdigest()
+        with self.connection() as con:
+            found = con.execute("""SELECT csrf_hash,issuer,token_jti,subject,expires_at
+                                   FROM browser_sessions
+                                   WHERE session_hash=? AND expires_at>?""",
+                                (digest, int(time.time()))).fetchone()
+        return dict(found) if found is not None else None
+
+    @staticmethod
+    def valid_browser_csrf(stored_digest: str, supplied_token: str | None) -> bool:
+        if not supplied_token or not 24 <= len(supplied_token) <= 256:
+            return False
+        proposed = hashlib.sha256(supplied_token.encode()).hexdigest()
+        return hmac.compare_digest(stored_digest, proposed)
+
+    def revoke_browser_session(self, cookie: str) -> bool:
+        if not isinstance(cookie, str) or not 24 <= len(cookie) <= 256:
+            return False
+        digest = hashlib.sha256(cookie.encode()).hexdigest()
+        with self.connection() as con:
+            row = con.execute("DELETE FROM browser_sessions WHERE session_hash=?", (digest,))
+            return row.rowcount == 1
