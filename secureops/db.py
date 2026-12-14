@@ -142,7 +142,7 @@ class Database:
                                JOIN organization_memberships m
                                  ON m.tenant_id=ag.tenant_id AND m.user_id=ag.user_id AND m.active=1
                                WHERE ag.doc_id=d.id AND ag.tenant_id=d.tenant_id
-                                 AND ag.user_id=?)))
+                                 AND ag.user_id=?))
                 ORDER BY bm25(chunks_fts)
                 LIMIT ?
             """, (expression, tenant, tenant, role, user_id, user_id,
