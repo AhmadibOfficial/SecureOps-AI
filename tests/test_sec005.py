@@ -237,3 +237,74 @@ def test_staging_does_not_fall_back_to_static_keys(identity_env):
             "X-API-Key": "development-key-which-is-not-a-production-secret"
         }).status_code == 401
         assert client.get("/api/v1/me", headers=_auth(sign())).status_code == 200
+
+
+def test_scoped_write_grant_updates_fts_and_can_be_revoked(identity_env):
+    app, sign, _, _ = identity_env
+    db = app.state.db
+    db.upsert_membership("alpha", "alice", "admin")
+    db.upsert_membership("alpha", "bob", "reader")
+    doc_id, _ = db.ingest("alpha", "Sensitive policy", "obsoletephoenixalpha incident description")
+    db.set_document_visibility("alpha", doc_id, "restricted")
+    editor = {"Authorization": "Bearer " + sign("bob")}
+    owner = {"Authorization": "Bearer " + sign("alice")}
+    update_url = f"/api/v1/documents/{doc_id}"
+    with TestClient(app) as client:
+        assert client.put(update_url, headers=editor, json={
+            "title": "New", "text": "newphoenixbeta controlled procedure"
+        }).status_code == 403
+        assert client.put(f"/api/v1/documents/{doc_id}/actions/write/bob",
+                          headers=owner).status_code == 200
+        updated = client.put(update_url, headers=editor, json={
+            "title": "Updated policy", "text": "newphoenixbeta controlled procedure"
+        })
+        assert updated.status_code == 200
+        assert updated.json()["updated"] is True
+        assert db.search("alpha", "obsoletephoenixalpha", user_id="bob") == []
+        assert db.search("alpha", "newphoenixbeta", user_id="bob")
+        assert client.delete(f"/api/v1/documents/{doc_id}", headers=editor).status_code == 403
+        assert client.delete(f"/api/v1/documents/{doc_id}/actions/write/bob",
+                             headers=owner).status_code == 200
+        assert client.put(update_url, headers=editor, json={
+            "title": "Unauthorized", "text": "must never write"
+        }).status_code == 403
+        assert db.search("alpha", "newphoenixbeta", user_id="bob") == []
+
+
+def test_delete_grant_is_separate_and_cross_tenant_safe(identity_env):
+    app, sign, _, _ = identity_env
+    db = app.state.db
+    db.upsert_membership("alpha", "alice", "admin")
+    db.upsert_membership("alpha", "bob", "reader")
+    db.upsert_membership("beta", "carol", "admin")
+    owner = {"Authorization": "Bearer " + sign("alice")}
+    reader = {"Authorization": "Bearer " + sign("bob")}
+    doc_id, _ = db.ingest("alpha", "Confidential", "deletegrantphaser secure document content")
+    foreign, _ = db.ingest("beta", "Other", "deletegrantphaser separate tenant")
+    with TestClient(app) as client:
+        assert client.put(f"/api/v1/documents/{foreign}/actions/delete/bob",
+                          headers=owner).status_code == 404
+        assert client.put(f"/api/v1/documents/{doc_id}/actions/delete/carol",
+                          headers=owner).status_code == 409
+        assert client.delete(f"/api/v1/documents/{doc_id}", headers=reader).status_code == 403
+        assert client.put(f"/api/v1/documents/{doc_id}/actions/delete/bob",
+                          headers=owner).status_code == 200
+        assert client.delete(f"/api/v1/documents/{doc_id}", headers=reader).status_code == 200
+        assert db.search("alpha", "deletegrantphaser") == []
+        assert db.search("beta", "deletegrantphaser")
+
+
+def test_membership_revocation_clears_action_permissions(identity_env):
+    app, sign, _, _ = identity_env
+    db = app.state.db
+    db.upsert_membership("alpha", "alice", "admin")
+    db.upsert_membership("alpha", "bob", "reader")
+    doc_id, _ = db.ingest("alpha", "Internal", "grantrevocationcheck private description")
+    assert db.grant_document_action("alpha", doc_id, "bob", "write")
+    db.revoke_membership("alpha", "bob")
+    assert db.update_document("alpha", doc_id, "Changed", "must not happen",
+                              "bob", "reader") is None
+    with TestClient(app) as client:
+        assert client.put(f"/api/v1/documents/{doc_id}", headers={
+            "Authorization": "Bearer " + sign("bob")
+        }, json={"title":"Changed", "text":"must not happen"}).status_code == 403

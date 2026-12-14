@@ -198,11 +198,53 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None) -> 
         db.audit(principal.tenant_id, principal.user_id, "document.revoke_read", "ok")
         return {"revoked": removed}
 
-    @app.delete("/api/v1/documents/{document_id}")
-    def delete_document(document_id: str, principal: Principal = Depends(admin)):
-        # Do not disclose ownership of another tenant's documents.
-        if not db.delete_document(principal.tenant_id, document_id):
+    @app.put("/api/v1/documents/{document_id}")
+    def update_document(
+        document_id: str, payload: DocumentIn,
+        principal: Principal = Depends(current_principal),
+    ):
+        updated = db.update_document(
+            principal.tenant_id, document_id, payload.title, payload.text,
+            principal.user_id, principal.role,
+        )
+        if updated is None:
+            raise HTTPException(404 if principal.role == "admin" else 403,
+                                "Document unavailable")
+        db.audit(principal.tenant_id, principal.user_id, "document.update", "ok")
+        return {"updated": True, "chunks": updated}
+
+    @app.put("/api/v1/documents/{document_id}/actions/{permission}/{subject}")
+    def grant_document_action(
+        document_id: str, permission: Literal["write", "delete"], subject: str,
+        principal: Principal = Depends(admin),
+    ):
+        if not re.fullmatch(r"[A-Za-z0-9._:@|+-]{1,128}", subject):
+            raise HTTPException(422, "Invalid identity subject")
+        try:
+            found = db.grant_document_action(principal.tenant_id, document_id, subject, permission)
+        except ValueError:
+            raise HTTPException(409, "Active organization membership required") from None
+        if not found:
             raise HTTPException(404, "Document not found")
+        db.audit(principal.tenant_id, principal.user_id, "document.action_grant", "ok")
+        return {"granted": True}
+
+    @app.delete("/api/v1/documents/{document_id}/actions/{permission}/{subject}")
+    def revoke_document_action(
+        document_id: str, permission: Literal["write", "delete"], subject: str,
+        principal: Principal = Depends(admin),
+    ):
+        revoked = db.revoke_document_action(principal.tenant_id, document_id, subject, permission)
+        db.audit(principal.tenant_id, principal.user_id, "document.action_revoke", "ok")
+        return {"revoked": revoked}
+
+    @app.delete("/api/v1/documents/{document_id}")
+    def delete_document(document_id: str, principal: Principal = Depends(current_principal)):
+        if not db.delete_document(
+            principal.tenant_id, document_id, principal.user_id, principal.role
+        ):
+            raise HTTPException(404 if principal.role == "admin" else 403,
+                                "Document unavailable")
         db.audit(principal.tenant_id, principal.user_id, "document.delete", "ok")
         return {"deleted": True}
 

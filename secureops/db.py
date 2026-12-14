@@ -55,6 +55,15 @@ class Database:
                     user_id TEXT NOT NULL,
                     PRIMARY KEY (doc_id, user_id)
                 );
+                CREATE TABLE IF NOT EXISTS document_action_grants (
+                    doc_id TEXT NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+                    tenant_id TEXT NOT NULL,
+                    user_id TEXT NOT NULL,
+                    permission TEXT NOT NULL CHECK(permission IN ('write','delete')),
+                    PRIMARY KEY (doc_id, user_id, permission)
+                );
+                CREATE INDEX IF NOT EXISTS idx_document_action_grants ON
+                    document_action_grants(tenant_id,user_id,doc_id,permission);
                 CREATE INDEX IF NOT EXISTS idx_document_read_grants
                     ON document_read_grants(tenant_id,user_id,doc_id);
                 CREATE INDEX IF NOT EXISTS idx_docs_tenant ON documents(tenant_id);
@@ -128,24 +137,43 @@ class Database:
                   AND (? = 'admin' OR COALESCE(v.visibility, 'tenant') = 'tenant'
                     OR EXISTS (SELECT 1 FROM document_read_grants g
                                WHERE g.doc_id = d.id AND g.tenant_id = d.tenant_id
-                                 AND g.user_id = ?))
+                                 AND g.user_id = ?)
+                    OR EXISTS (SELECT 1 FROM document_action_grants ag
+                               JOIN organization_memberships m
+                                 ON m.tenant_id=ag.tenant_id AND m.user_id=ag.user_id AND m.active=1
+                               WHERE ag.doc_id=d.id AND ag.tenant_id=d.tenant_id
+                                 AND ag.user_id=?)))
                 ORDER BY bm25(chunks_fts)
                 LIMIT ?
-            """, (expression, tenant, tenant, role, user_id,
+            """, (expression, tenant, tenant, role, user_id, user_id,
                   min(5, max(1, limit)))).fetchall()
         return [dict(row) for row in rows]
 
-    def delete_document(self, tenant: str, document_id: str) -> bool:
-        """Remove a tenant-owned document and its FTS rows transactionally.
+    @staticmethod
+    def _can_mutate_document(con, tenant: str, document_id: str, user: str,
+                             role: str, permission: str) -> bool:
+        if role == "admin":
+            return True
+        if role != "reader" or not user:
+            return False
+        return con.execute("""
+            SELECT 1 FROM document_action_grants g
+            JOIN organization_memberships m
+              ON m.tenant_id=g.tenant_id AND m.user_id=g.user_id AND m.active=1
+            WHERE g.doc_id=? AND g.tenant_id=? AND g.user_id=? AND g.permission=?
+        """, (document_id, tenant, user, permission)).fetchone() is not None
 
-        Nonexistent and foreign-tenant IDs are indistinguishable to callers.
-        """
+    def delete_document(self, tenant: str, document_id: str,
+                        user_id: str = "", role: str = "admin") -> bool:
+        """Atomically authorize and remove tenant-owned document plus FTS rows."""
         with self.connection() as con:
             owned = con.execute(
                 "SELECT 1 FROM documents WHERE id=? AND tenant_id=?",
                 (document_id, tenant),
             ).fetchone()
-            if owned is None:
+            if owned is None or not self._can_mutate_document(
+                con, tenant, document_id, user_id, role, "delete"
+            ):
                 return False
             chunk_ids = [row["id"] for row in con.execute(
                 "SELECT id FROM chunks WHERE doc_id=? AND tenant_id=?",
@@ -174,9 +202,14 @@ class Database:
                   AND (?='admin' OR COALESCE(v.visibility,'tenant')='tenant'
                     OR EXISTS (SELECT 1 FROM document_read_grants g
                                WHERE g.doc_id=d.id AND g.tenant_id=d.tenant_id
-                                 AND g.user_id=?))
+                                 AND g.user_id=?)
+                    OR EXISTS (SELECT 1 FROM document_action_grants ag
+                               JOIN organization_memberships m
+                                 ON m.tenant_id=ag.tenant_id AND m.user_id=ag.user_id AND m.active=1
+                               WHERE ag.doc_id=d.id AND ag.tenant_id=d.tenant_id
+                                 AND ag.user_id=?))
                 ORDER BY d.created_at DESC LIMIT 50
-            """, (tenant,role,user_id))]
+            """, (tenant,role,user_id,user_id))]
 
     def remember(self, tenant: str, user: str, key: str, value: str) -> None:
         with self.connection() as con:
@@ -244,6 +277,8 @@ class Database:
             """, (int(time.time()), tenant, user))
             if row.rowcount:
                 con.execute("""DELETE FROM document_read_grants
+                               WHERE tenant_id=? AND user_id=?""", (tenant, user))
+                con.execute("""DELETE FROM document_action_grants
                                WHERE tenant_id=? AND user_id=?""", (tenant, user))
             return row.rowcount == 1
 
@@ -324,3 +359,57 @@ class Database:
                                  WHERE doc_id=? AND tenant_id=? AND user_id=?""",
                               (doc_id, tenant, subject))
             return row.rowcount == 1
+
+    def grant_document_action(self, tenant: str, doc_id: str, subject: str,
+                              permission: str) -> bool:
+        if permission not in ("write", "delete"):
+            raise ValueError("Unknown document permission")
+        with self.connection() as con:
+            owned = con.execute("SELECT 1 FROM documents WHERE id=? AND tenant_id=?",
+                                (doc_id, tenant)).fetchone()
+            if owned is None:
+                return False
+            member = con.execute("""SELECT 1 FROM organization_memberships
+                                    WHERE tenant_id=? AND user_id=? AND active=1""",
+                                 (tenant, subject)).fetchone()
+            if member is None:
+                raise ValueError("An active organization membership is required")
+            con.execute("""INSERT OR IGNORE INTO document_action_grants VALUES (?,?,?,?)""",
+                        (doc_id, tenant, subject, permission))
+            return True
+
+    def revoke_document_action(self, tenant: str, doc_id: str, subject: str,
+                               permission: str) -> bool:
+        if permission not in ("write", "delete"):
+            raise ValueError("Unknown document permission")
+        with self.connection() as con:
+            removed = con.execute("""DELETE FROM document_action_grants WHERE
+                                     doc_id=? AND tenant_id=? AND user_id=? AND permission=?""",
+                                  (doc_id, tenant, subject, permission))
+            return removed.rowcount == 1
+
+    def update_document(self, tenant: str, doc_id: str, title: str, body: str,
+                        user_id: str, role: str) -> int | None:
+        """Check authorization and update title, chunks and FTS in one transaction."""
+        chunks = self.chunk_text(body)
+        if not chunks:
+            raise ValueError("Document content cannot be empty")
+        with self.connection() as con:
+            owned = con.execute("SELECT 1 FROM documents WHERE id=? AND tenant_id=?",
+                                (doc_id, tenant)).fetchone()
+            if owned is None or not self._can_mutate_document(
+                con, tenant, doc_id, user_id, role, "write"
+            ):
+                return None
+            for row in con.execute("SELECT id FROM chunks WHERE doc_id=? AND tenant_id=?",
+                                   (doc_id, tenant)).fetchall():
+                con.execute("DELETE FROM chunks_fts WHERE rowid=?", (row["id"],))
+            con.execute("DELETE FROM chunks WHERE doc_id=? AND tenant_id=?", (doc_id, tenant))
+            con.execute("UPDATE documents SET title=? WHERE id=? AND tenant_id=?",
+                        (title, doc_id, tenant))
+            for content in chunks:
+                cursor = con.execute("INSERT INTO chunks (doc_id,tenant_id,content) VALUES (?,?,?)",
+                                     (doc_id, tenant, content))
+                con.execute("INSERT INTO chunks_fts(rowid,content) VALUES (?,?)",
+                            (cursor.lastrowid, content))
+            return len(chunks)
