@@ -128,6 +128,6 @@ class OIDCVerifier:
             if "nbf" in data and (type(data["nbf"]) is not int
                                   or data["nbf"] > expires_at):
                 raise IdentityRejected("Invalid token not-before claim")
-            return VerifiedIdentity(sub, self.issuer, jti, times[2])
+            return VerifiedIdentity(sub, self.issuer, jti, expires_at)
         except (InvalidTokenError, ValueError, TypeError, KeyError, OverflowError) as exc:
             raise IdentityRejected("Invalid bearer token") from None
