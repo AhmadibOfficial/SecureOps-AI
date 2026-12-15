@@ -66,6 +66,10 @@ class ControlledKeyRotation:
                 raise ValueError("Signing-key revision conflict")
             current = set(self.verifier.keys)
             incoming = set(approved_keys)
+            for kid in current.intersection(incoming):
+                if (self.verifier.keys[kid].public_numbers()
+                        != approved_keys[kid].public_numbers()):
+                    raise ValueError("Signing-key identifier cannot be reused for new key material")
             if not allow_retirement and not current.issubset(incoming):
                 raise ValueError("Signing-key removal requires retirement approval")
             if digest == self._fingerprint:

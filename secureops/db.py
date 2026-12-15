@@ -479,7 +479,7 @@ class Database:
 
     def issue_oidc_login_state(self, state: str) -> None:
         """Persist only the digest and expiry of a short-lived browser state."""
-        if not isinstance(state, str) or not 32 <= len(state) <= 128:
+        if not isinstance(state, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", state):
             raise ValueError("Invalid browser login state")
         digest = hashlib.sha256(state.encode("ascii")).hexdigest()
         now = int(time.time())
@@ -490,7 +490,7 @@ class Database:
 
     def consume_oidc_login_state(self, state: str) -> bool:
         """One-time state consumption, including across simultaneous workers."""
-        if not isinstance(state, str) or not 32 <= len(state) <= 128:
+        if not isinstance(state, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", state):
             return False
         digest = hashlib.sha256(state.encode("ascii")).hexdigest()
         with self.connection() as con:

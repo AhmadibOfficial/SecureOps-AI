@@ -177,8 +177,10 @@ class OIDCBrowserFlow:
             raise FederationRejected("Invalid ID token") from None
 
     async def complete(self, db, state: str, code: str, cookie: str):
-        if (not isinstance(state, str) or not 32 <= len(state) <= 128
+        if (not isinstance(state, str)
+                or re.fullmatch(r"[A-Za-z0-9_-]{32,128}", state) is None
                 or not isinstance(cookie, str)
+                or re.fullmatch(r"[A-Za-z0-9_-]{32,128}", cookie) is None
                 or not hmac.compare_digest(state, cookie)
                 or not isinstance(code, str) or not 8 <= len(code) <= 4096):
             raise FederationRejected("Invalid browser sign-in transaction")
