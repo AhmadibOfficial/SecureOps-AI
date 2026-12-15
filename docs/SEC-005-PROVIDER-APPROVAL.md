@@ -1,6 +1,6 @@
 # SEC-005 — Identity provider authorization and live federation gate
 
-**Decision state: NOT APPROVED.** No real issuer, client ID, token exchange,
+**Decision state: NOT APPROVED. Preferred staging candidate: self-managed Keycloak; provider contract and operational acceptance pending.** No real issuer, client ID, token exchange,
 production credentials, or paid provider resource has been approved by this
 repository change. This document is the explicit human approval record.
 
@@ -16,7 +16,7 @@ repository change. This document is the explicit human approval record.
    prohibit implicit grants and wildcard redirect URIs.
 4. Confirm the provider issues RS256 JWT access tokens with exact API audience
    and separate RS256 ID tokens with client ID audience, nonce, subject,
-   expiration, issued-at and not-before claims. Opaque access tokens are not
+   expiration, issued-at and optional not-before claims. A signed `jti` remains a SecureOps AI access-token requirement for revocation; it must be confirmed in the selected provider's token profile. Opaque access tokens are not
    supported by the current verifier.
 5. Review how signing keys are published, approved, monitored, rotated and
    distributed. Existing manual replacement/revision support is per process,
@@ -60,3 +60,18 @@ unverified until operator approvals and live acceptance evidence exist.
   remain unverified.
 
 **Release status:** NO-GO pending human review and explicit approval.
+
+## Reviewed provider candidate — Keycloak (proposal only)
+
+- Preferred configuration is a dedicated, self-managed staging Keycloak realm, with isolated synthetic users and no client/customer records. The owner must separately authorize the operator, hosting, security maintenance, and service support obligations.
+- The realm's public issuer and authorization/token/JWKS endpoints must be copied **exactly** from independently verified OpenID Provider metadata. Do not guess a real hostname or use self-asserted token headers for discovery.
+- Keycloak's audience mapper/client scope must issue access tokens with the exact SecureOps API audience. The browser client is a separate OIDC client with a fixed redirect URI and PKCE S256.
+- The browser verifier accepts signed ID tokens with or without the optional `nbf` claim, but validates it if present; the required nonce, signature, issuer, browser client audience, expiry, issued-at and subject checks are unchanged.
+- API access tokens retain a required signed `jti` for server-side revocation. The provider's actual access-token type, audience format, TTL, subject and JTI must be checked with synthetic identities before authorization.
+- Offline public metadata validation is implemented in `secureops/provider_contract.py`. It performs **no network requests** and is not a substitute for issuer/tenant ownership review.
+
+Candidate provider metadata reference: https://www.keycloak.org/securing-apps/oidc-layers
+Audience mapping reference: https://www.keycloak.org/docs/latest/server_admin/
+OIDC ID Token normative claims: https://openid.net/specs/openid-connect-core-1_0.html
+
+**No real issuer or operational secrets have been approved or registered.**

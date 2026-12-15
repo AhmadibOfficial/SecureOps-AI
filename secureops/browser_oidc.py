@@ -158,7 +158,7 @@ class OIDCBrowserFlow:
                 raw, self.verifier.keys[header["kid"]],
                 algorithms=["RS256"], issuer=self.issuer,
                 audience=self.client_id, leeway=30,
-                options={"require": ["iss", "aud", "sub", "iat", "nbf", "exp", "nonce"]},
+                options={"require": ["iss", "aud", "sub", "iat", "exp", "nonce"]},
             )
             if claims["aud"] != self.client_id:
                 raise FederationRejected("Untrusted ID token audience")
@@ -169,9 +169,14 @@ class OIDCBrowserFlow:
             if (not isinstance(claims["sub"], str)
                     or not re.fullmatch(r"[A-Za-z0-9._:@|+-]{1,128}", claims["sub"])):
                 raise FederationRejected("Invalid ID token subject")
-            if (any(type(claims[k]) is not int for k in ("iat", "nbf", "exp"))
+            if (type(claims["iat"]) is not int
+                    or type(claims["exp"]) is not int
                     or not 0 < claims["exp"] - claims["iat"] <= 600):
                 raise FederationRejected("Invalid ID token lifetime")
+            if ("nbf" in claims
+                    and (type(claims["nbf"]) is not int
+                         or claims["nbf"] > claims["exp"])):
+                raise FederationRejected("Invalid ID token not-before claim")
             return claims["sub"]
         except (InvalidTokenError, ValueError, TypeError, KeyError, OverflowError):
             raise FederationRejected("Invalid ID token") from None
