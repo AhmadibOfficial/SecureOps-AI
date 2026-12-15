@@ -3,7 +3,7 @@
   "program": "Autonomous Engineering Programme",
   "repository": "AhmadibOfficial/SecureOps-AI",
   "release_authorization": "NO_GO",
-  "status_updated": "2026-12-14",
+  "status_updated": "2026-12-15",
   "policy": {
     "change_control": "Dedicated feature branches and draft pull requests",
     "autonomous_scope": "Source code, synthetic tests, technical documentation, non-privileged CI, static analysis, dependency reviews",
@@ -76,14 +76,17 @@
         "SEC-004"
       ],
       "evidence": [
-        "https://github.com/AhmadibOfficial/SecureOps-AI/issues/5"
+        "https://github.com/AhmadibOfficial/SecureOps-AI/issues/5",
+        "https://github.com/AhmadibOfficial/SecureOps-AI/pull/6",
+        "https://github.com/AhmadibOfficial/SecureOps-AI/pull/8"
       ],
       "remaining": [
-        "Review provider-independent JWT verification against approved OIDC vendor and real JWKS rotation procedure",
-        "Granular document permission model and multi-organization session binding",
-        "Distributed quota and browser PKCE sessions",
-        "Run security CI and independent review before merge",
-        "Verify production identities and provider terms before live use"
+        "Independent review of signing-key rotation manifest and browser PKCE code/nonce validation",
+        "Approve identity provider, verified issuer and endpoints, registered client and callback URI, expected RS256 access and ID token claims",
+        "End-to-end live IdP acceptance with synthetic identities only after provider and contract approval",
+        "Build reviewed production key-distribution control plane, multi-replica CAS persistence, recovery and failover tests",
+        "Review browser sign-in UX and reverse proxy query redaction, strict HTTPS setup, session and CSRF operational tests",
+        "Validate multi-organization selection, account recovery, provider terms and release governance before merging"
       ]
     },
     {
