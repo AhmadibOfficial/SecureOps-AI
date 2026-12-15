@@ -6,12 +6,15 @@ import re
 from typing import Literal
 from threading import Lock
 from fastapi import Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from .agent import Agent
 from .auth import resolve_key
 from .identity import OIDCVerifier, IdentityRejected
+from .browser_oidc import (
+    OIDCBrowserFlow, FederationRejected, FLOW_COOKIE, FLOW_COOKIE_PATH
+)
 from .limiting import RedisQuotaLimiter
 from .config import Principal, Settings, load_settings
 from .db import Database
@@ -56,7 +59,7 @@ class RateLimiter:
 
 
 def create_app(settings: Settings | None = None, agent: Agent | None = None,
-               quota_limiter=None) -> FastAPI:
+               quota_limiter=None, oidc_code_exchanger=None) -> FastAPI:
     settings = settings or load_settings()
     db = Database(settings.db_path)
     agent = agent or Agent(db, settings)
@@ -67,6 +70,8 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
     else:
         limiter = quota_limiter if quota_limiter is not None else RateLimiter()
     oidc_verifier = OIDCVerifier(settings) if settings.oidc_issuer else None
+    browser_flow = (OIDCBrowserFlow(settings, oidc_verifier, exchanger=oidc_code_exchanger)
+                    if settings.oidc_authorization_endpoint and oidc_verifier else None)
     if settings.environment != "development" and oidc_verifier is None:
         raise ValueError("Production requires verified OIDC authentication")
     app = FastAPI(title="SecureOps AI", version="0.1.0", docs_url="/api/docs", redoc_url=None)
@@ -143,6 +148,43 @@ def create_app(settings: Settings | None = None, agent: Agent | None = None,
         if principal.role != "admin":
             raise HTTPException(status_code=403, detail="Admin permission required")
         return principal
+
+    @app.get("/api/v1/auth/oidc/start")
+    def start_oidc_browser_login(request: Request):
+        if browser_flow is None:
+            raise HTTPException(503, "Federated browser sign-in not configured")
+        try:
+            browser_flow.check_request(request)
+        except FederationRejected:
+            raise HTTPException(400, "Untrusted browser origin") from None
+        limiter.check(("oidc-start", request.client.host if request.client else "unknown"))
+        login = browser_flow.begin(db)
+        response = RedirectResponse(login.authorization_url, status_code=302)
+        response.set_cookie(FLOW_COOKIE, login.state, max_age=300,
+                            secure=True, httponly=True, samesite="lax",
+                            path=FLOW_COOKIE_PATH)
+        return response
+
+    @app.get("/api/v1/auth/oidc/callback")
+    async def finish_oidc_browser_login(request: Request, state: str, code: str):
+        if browser_flow is None:
+            raise HTTPException(503, "Federated browser sign-in not configured")
+        try:
+            browser_flow.check_request(request)
+            limiter.check(("oidc-callback", request.client.host if request.client else "unknown"))
+            principal, cookie, csrf = await browser_flow.complete(
+                db, state, code, request.cookies.get(FLOW_COOKIE)
+            )
+        except FederationRejected:
+            raise HTTPException(401, "Browser sign-in failed") from None
+        response = JSONResponse({"authenticated": True, "csrf_token": csrf,
+                                 "expires_in_seconds": 900})
+        response.delete_cookie(FLOW_COOKIE, path=FLOW_COOKIE_PATH,
+                               secure=True, httponly=True, samesite="lax")
+        response.set_cookie(SESSION_COOKIE, cookie, max_age=900, secure=True,
+                            httponly=True, samesite="strict", path="/")
+        db.audit(principal.tenant_id, principal.user_id, "oidc.browser_signin", "ok")
+        return response
 
     @app.post("/api/v1/auth/session")
     def start_browser_session(

@@ -25,6 +25,11 @@ class Settings:
     oidc_audience: str = ""
     oidc_jwks_json: str = ""
     redis_url: str = ""
+    oidc_authorization_endpoint: str = ""
+    oidc_token_endpoint: str = ""
+    oidc_client_id: str = ""
+    oidc_callback_uri: str = ""
+    oidc_browser_flow_secret: str = ""
 
 
 def validate_mcp_url(url: str) -> None:
@@ -76,6 +81,17 @@ def load_settings() -> Settings:
         raise ValueError("Production requires verified OIDC provider settings")
     if any((oidc_issuer, oidc_audience, oidc_jwks_json)) and not all((oidc_issuer, oidc_audience, oidc_jwks_json)):
         raise ValueError("Incomplete OIDC provider configuration")
+    flow_values = (
+        os.getenv("OIDC_AUTHORIZATION_ENDPOINT", "").strip(),
+        os.getenv("OIDC_TOKEN_ENDPOINT", "").strip(),
+        os.getenv("OIDC_CLIENT_ID", "").strip(),
+        os.getenv("OIDC_CALLBACK_URI", "").strip(),
+        os.getenv("OIDC_BROWSER_FLOW_SECRET", "").strip(),
+    )
+    if any(flow_values) and not all(flow_values):
+        raise ValueError("Incomplete OIDC browser federation configuration")
+    if all(flow_values) and not all((oidc_issuer, oidc_audience, oidc_jwks_json)):
+        raise ValueError("Browser federation requires OIDC verifier configuration")
     redis_url = os.getenv("REDIS_URL", "").strip()
     if environment != "development" and not redis_url:
         raise ValueError("Non-development environments require centralized quotas")
@@ -90,4 +106,9 @@ def load_settings() -> Settings:
         oidc_audience=oidc_audience,
         oidc_jwks_json=oidc_jwks_json,
         redis_url=redis_url,
+        oidc_authorization_endpoint=flow_values[0],
+        oidc_token_endpoint=flow_values[1],
+        oidc_client_id=flow_values[2],
+        oidc_callback_uri=flow_values[3],
+        oidc_browser_flow_secret=flow_values[4],
     )
