@@ -56,6 +56,12 @@ class Database:
                 );
                 CREATE INDEX IF NOT EXISTS idx_browser_sessions_exp
                     ON browser_sessions(expires_at);
+                CREATE TABLE IF NOT EXISTS oidc_login_states (
+                    state_digest TEXT PRIMARY KEY,
+                    expires_at INTEGER NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_oidc_login_states_exp
+                    ON oidc_login_states(expires_at);
                 CREATE TABLE IF NOT EXISTS document_visibility (
                     doc_id TEXT PRIMARY KEY REFERENCES documents(id) ON DELETE CASCADE,
                     tenant_id TEXT NOT NULL,
@@ -468,4 +474,28 @@ class Database:
         digest = hashlib.sha256(cookie.encode()).hexdigest()
         with self.connection() as con:
             row = con.execute("DELETE FROM browser_sessions WHERE session_hash=?", (digest,))
+            return row.rowcount == 1
+
+
+    def issue_oidc_login_state(self, state: str) -> None:
+        """Persist only the digest and expiry of a short-lived browser state."""
+        if not isinstance(state, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", state):
+            raise ValueError("Invalid browser login state")
+        digest = hashlib.sha256(state.encode("ascii")).hexdigest()
+        now = int(time.time())
+        with self.connection() as con:
+            con.execute("DELETE FROM oidc_login_states WHERE expires_at<=?", (now,))
+            con.execute("INSERT INTO oidc_login_states VALUES (?,?)",
+                        (digest, now + 300))
+
+    def consume_oidc_login_state(self, state: str) -> bool:
+        """One-time state consumption, including across simultaneous workers."""
+        if not isinstance(state, str) or not re.fullmatch(r"[A-Za-z0-9_-]{32,128}", state):
+            return False
+        digest = hashlib.sha256(state.encode("ascii")).hexdigest()
+        with self.connection() as con:
+            row = con.execute(
+                "DELETE FROM oidc_login_states WHERE state_digest=? AND expires_at>?",
+                (digest, int(time.time())),
+            )
             return row.rowcount == 1
