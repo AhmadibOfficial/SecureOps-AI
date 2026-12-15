@@ -13,6 +13,7 @@ from fastapi.testclient import TestClient
 from secureops.api import create_app
 from secureops.browser_oidc import OIDCBrowserFlow
 from secureops.identity import OIDCVerifier
+from .test_sec005 import identity_env
 
 CLIENT_ID = "secureops-browser"
 CALLBACK = "https://app.example.test/api/v1/auth/oidc/callback"
