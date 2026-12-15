@@ -102,3 +102,16 @@ def test_same_kid_must_not_switch_public_key_material():
             allow_retirement=True)
     assert controller.snapshot().generation == 1
     verifier.verify(token(original, "unchanged-id"))
+
+
+def test_initial_controller_refuses_same_kid_with_different_key():
+    key_a = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    key_b = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    initial = json.dumps({"keys": [jwk(key_a, "same-id")]})
+    conflicting = json.dumps({"keys": [jwk(key_b, "same-id")]})
+    verifier = OIDCVerifier(Settings(
+        db_path="unused", auth_keys={}, oidc_issuer="https://identity.example.test/",
+        oidc_audience="secureops-api", oidc_jwks_json=initial))
+    with pytest.raises(ValueError):
+        ControlledKeyRotation(verifier, conflicting)
+    verifier.verify(token(key_a, "same-id"))

@@ -1,5 +1,5 @@
 """Fail-closed configuration: no default valid API key."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import ipaddress
 import json
 import os
@@ -17,19 +17,19 @@ class Principal:
 class Settings:
     db_path: str
     auth_keys: dict[str, Principal]
-    openai_key: str = ""
+    openai_key: str = field(default="", repr=False)
     model: str = "gpt-4.1-mini"
     mcp_url: str = ""
     environment: str = "development"
     oidc_issuer: str = ""
     oidc_audience: str = ""
     oidc_jwks_json: str = ""
-    redis_url: str = ""
+    redis_url: str = field(default="", repr=False)
     oidc_authorization_endpoint: str = ""
     oidc_token_endpoint: str = ""
     oidc_client_id: str = ""
     oidc_callback_uri: str = ""
-    oidc_browser_flow_secret: str = ""
+    oidc_browser_flow_secret: str = field(default="", repr=False)
 
 
 def validate_mcp_url(url: str) -> None:

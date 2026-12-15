@@ -24,7 +24,10 @@ class ControlledKeyRotation:
         if type(generation) is not int or generation < 1:
             raise ValueError("Invalid initial signing-key generation")
         original_keys = verifier._approved_public_keys(initial_jwks_json)
-        if set(original_keys) != set(verifier.keys):
+        if (set(original_keys) != set(verifier.keys)
+                or any(original_keys[kid].public_numbers()
+                       != verifier.keys[kid].public_numbers()
+                       for kid in original_keys)):
             raise ValueError("Signing-key material does not match verifier")
         self.verifier = verifier
         self._generation = generation
