@@ -26,8 +26,8 @@ from .identity import OIDCVerifier, IdentityRejected
 
 
 FLOW_COOKIE = "__Host-secureops_oidc_flow"
-FLOW_COOKIE_PATH = "/api/v1/auth/oidc"
-CALLBACK_PATH = FLOW_COOKIE_PATH + "/callback"
+FLOW_COOKIE_PATH = "/"
+CALLBACK_PATH = "/api/v1/auth/oidc/callback"
 
 
 class FederationRejected(ValueError):
