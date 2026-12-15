@@ -168,3 +168,12 @@ def test_login_state_consumed_once_in_shared_database(identity_env):
     db.issue_oidc_login_state(state)
     assert db.consume_oidc_login_state(state)
     assert not db.consume_oidc_login_state(state)
+
+
+def test_unicode_state_is_rejected_without_server_exception(identity_env):
+    app, context, attempts = configured(identity_env)
+    with TestClient(app, base_url="https://app.example.test") as client:
+        begin(client, context)
+        response = callback(client, "ä" * 44)
+        assert response.status_code == 401
+        assert attempts == []
