@@ -1,8 +1,6 @@
 # SEC-005 — Identity provider authorization and live federation gate
 
-**Decision state: NOT APPROVED. Preferred staging candidate: self-managed Keycloak; provider contract and operational acceptance pending.** No real issuer, client ID, token exchange,
-production credentials, or paid provider resource has been approved by this
-repository change. This document is the explicit human approval record.
+**Decision state: KEYCLOAK APPROVED AS THE IDENTITY-PROVIDER CHOICE FOR ISOLATED STAGING (owner decision, 16 December 2026).** This approval does not authorize staging infrastructure, real issuer/client registration, credential use, provider terms, production deployment, or GitHub merges. No real issuer, client ID, token exchange, or provider resource has been verified or provisioned by this repository change.
 
 ## Operator decisions that must be captured privately
 
@@ -61,9 +59,9 @@ unverified until operator approvals and live acceptance evidence exist.
 
 **Release status:** NO-GO pending human review and explicit approval.
 
-## Reviewed provider candidate — Keycloak (proposal only)
+## Approved provider selection — Keycloak (isolated staging only)
 
-- Preferred configuration is a dedicated, self-managed staging Keycloak realm, with isolated synthetic users and no client/customer records. The owner must separately authorize the operator, hosting, security maintenance, and service support obligations.
+- Keycloak is the approved technical provider for isolated staging. Use a dedicated staging realm with synthetic users and no real client/customer data. Hosting location, operator, cost, patching, recovery, security and service support remain subject to separate approval.
 - The realm's public issuer and authorization/token/JWKS endpoints must be copied **exactly** from independently verified OpenID Provider metadata. Do not guess a real hostname or use self-asserted token headers for discovery.
 - Keycloak's audience mapper/client scope must issue access tokens with the exact SecureOps API audience. The browser client is a separate OIDC client with a fixed redirect URI and PKCE S256.
 - The browser verifier accepts signed ID tokens with or without the optional `nbf` claim, but validates it if present; the required nonce, signature, issuer, browser client audience, expiry, issued-at and subject checks are unchanged.
@@ -74,4 +72,4 @@ Candidate provider metadata reference: https://www.keycloak.org/securing-apps/oi
 Audience mapping reference: https://www.keycloak.org/docs/latest/server_admin/
 OIDC ID Token normative claims: https://openid.net/specs/openid-connect-core-1_0.html
 
-**No real issuer or operational secrets have been approved or registered.**
+**Provider selected: YES, for isolated staging only. Real issuer, operational secrets, client registration, infrastructure, live federation, and release: NOT YET APPROVED OR VERIFIED.**

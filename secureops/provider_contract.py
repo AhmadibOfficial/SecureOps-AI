@@ -74,3 +74,20 @@ def read_public_metadata(path: str) -> dict:
     if not isinstance(document, dict):
         raise ValueError("Invalid provider metadata document")
     return document
+
+
+def read_public_jwks(path: str) -> str:
+    """Read only a bounded operator-supplied PUBLIC JWKS file; never fetch it."""
+    with open(path, "rb") as handle:
+        content = handle.read(20001)
+    if len(content) > 20000:
+        raise ValueError("Public signing-key manifest exceeds size limit")
+    return content.decode("utf-8")
+
+
+def validate_public_jwks(public_jwks: str) -> tuple[str, ...]:
+    """Verify only approved RSA public signing keys without using real tokens."""
+    from .identity import OIDCVerifier
+
+    keys = OIDCVerifier._approved_public_keys(public_jwks)
+    return tuple(sorted(keys))

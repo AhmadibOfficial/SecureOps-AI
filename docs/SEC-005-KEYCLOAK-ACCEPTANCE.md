@@ -1,7 +1,7 @@
 # SEC-005 — Keycloak staging federation: operator decision and acceptance
 
-**Candidate:** Keycloak, operated as a separately controlled HTTPS staging identity service.
-**Decision:** PENDING — no real realm, server, administrator, contract, or runtime secret has been authorized.
+**Selected provider:** Keycloak for a separately controlled HTTPS staging identity service.
+**Decision:** APPROVED BY OWNER ON 16 DECEMBER 2026 FOR ISOLATED STAGING ONLY. No actual realm, host, administrator, paid infrastructure, provider contract, client registration, live credentials, or production release is authorized by this decision.
 **Release:** NO-GO.
 
 ## Provider rationale
@@ -35,15 +35,15 @@ Both token types may omit the standard-optional not-before (nbf) claim; if prese
 
 The current PKCE browser code uses a public client with a back-end code exchange that sends no client secret. The chosen provider client configuration must support this exact pattern. If confidential-client authentication is required, stop and revise the design under security review rather than bypassing provider policy.
 
-## Offline public metadata preflight (no identity-provider network access)
+## Offline public metadata and signing-key preflight (no identity-provider network access)
 
 An operator independently retrieves the PUBLIC OIDC discovery JSON after verifying ownership of the issuer. Store it outside the source repository and without secrets. Only then run:
 
-    python -m scripts.sec005_keycloak_metadata_preflight --metadata-file /approved/public-oidc-metadata.json --issuer https://IDP_HOST/realms/APPROVED_STAGING_REALM
+    python -m scripts.sec005_keycloak_metadata_preflight --metadata-file /approved/public-oidc-metadata.json --jwks-file /approved/public-jwks.json --issuer https://IDP_HOST/realms/APPROVED_STAGING_REALM
 
-This validates the public metadata's exact issuer, fixed realm endpoint shape, code response type, PKCE S256 and RS256 ID token support. It neither downloads public keys nor approves an operator, signs in any user, or initiates live authentication. Avoid publishing private infrastructure hostnames in shared CI logs.
+This validates the public metadata's exact issuer, realm endpoints, authorization-code response type, PKCE S256 and RS256 ID-token support. With `--jwks-file`, it also validates the independently retrieved PUBLIC signing keys: RSA-only, RS256-only, no private JWK fields, unique key IDs, and 2048-bit or stronger keys. It never downloads keys, runs a browser sign-in, or authorizes a live provider endpoint. Avoid publishing private infrastructure hostnames in shared CI logs.
 
-## Live acceptance procedure — blocked until operator approval
+## Live acceptance procedure — blocked pending approved hosting, configuration, and credential controls
 
 1. Authorize Keycloak service ownership, isolated staging hosting, costs, software maintenance and security monitoring.
 2. Approve the precise HTTPS issuer, registered browser client, API resource audience, exact callback, realm trust boundaries and PKCE-only grant policy. Disable implicit flow and wildcard callbacks.
@@ -60,7 +60,7 @@ This validates the public metadata's exact issuer, fixed realm endpoint shape, c
 
 | Decision | Status | Evidence before acceptance |
 | --- | --- | --- |
-| Keycloak staging identity provider | PROPOSED; AWAITING OWNER | Technical and operations decision |
+| Keycloak staging identity provider | APPROVED — OWNER, 16 DEC 2026 | Approval applies only to the provider selection for isolated staging |
 | Staging infrastructure and administrator | NOT APPROVED | Ownership and security plan |
 | Real issuer / realm / registered client | NOT PROVIDED | Verified provider configuration |
 | TLS and callback allowlist | NOT VERIFIED | Domain and proxy review |
