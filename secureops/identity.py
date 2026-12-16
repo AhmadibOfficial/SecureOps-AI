@@ -108,7 +108,7 @@ class OIDCVerifier:
                 token, self.keys[kid], algorithms=["RS256"],
                 issuer=self.issuer, audience=self.audience,
                 leeway=30,
-                options={"require": ["iss", "aud", "sub", "exp", "nbf", "iat", "jti"]},
+                options={"require": ["iss", "aud", "sub", "exp", "iat", "jti"]},
             )
             if data.get("aud") != self.audience:
                 raise IdentityRejected("Unexpected audience shape")
@@ -119,12 +119,15 @@ class OIDCVerifier:
             if (not isinstance(jti, str)
                     or not re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", jti)):
                 raise IdentityRejected("Invalid token identifier")
-            times = [data["iat"], data["nbf"], data["exp"]]
-            if any(isinstance(t, bool) or not isinstance(t, int) for t in times):
-                raise IdentityRejected("Invalid token timestamps")
-            if not (times[0] <= times[2] and times[1] <= times[2] and
-                    0 < times[2] - times[0] <= 3600):
+            issued_at, expires_at = data["iat"], data["exp"]
+            if (type(issued_at) is not int or type(expires_at) is not int
+                    or not 0 < expires_at - issued_at <= 3600):
                 raise IdentityRejected("Invalid token lifetime")
-            return VerifiedIdentity(sub, self.issuer, jti, times[2])
+            # The JWT 'nbf' claim is optional. If supplied it is signature-
+            # validated by PyJWT and must be a numeric time before expiry.
+            if "nbf" in data and (type(data["nbf"]) is not int
+                                  or data["nbf"] > expires_at):
+                raise IdentityRejected("Invalid token not-before claim")
+            return VerifiedIdentity(sub, self.issuer, jti, expires_at)
         except (InvalidTokenError, ValueError, TypeError, KeyError, OverflowError) as exc:
             raise IdentityRejected("Invalid bearer token") from None

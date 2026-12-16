@@ -20,7 +20,7 @@ CALLBACK = "https://app.example.test/api/v1/auth/oidc/callback"
 SECRET = "synthetic-browser-flow-secret-" + "x" * 55
 
 
-def configured(identity_env, *, token_changes=None):
+def configured(identity_env, *, token_changes=None, omit_id_nbf=False):
     original_app, sign, original_settings, key = identity_env
     opts = replace(
         original_settings,
@@ -48,6 +48,8 @@ def configured(identity_env, *, token_changes=None):
             "nonce": params["nonce"][0],
         }
         claims.update(token_changes or {})
+        if omit_id_nbf:
+            claims.pop("nbf", None)
         id_token = jwt.encode(claims, key, algorithm="RS256",
                               headers={"kid": "unit-test-key"})
         return {"token_type": "Bearer", "access_token": sign("alice"),
@@ -177,3 +179,23 @@ def test_unicode_state_is_rejected_without_server_exception(identity_env):
         response = callback(client, "ä" * 44)
         assert response.status_code == 401
         assert attempts == []
+
+
+def test_oidc_id_token_accepts_missing_optional_nbf(identity_env):
+    app, context, attempts = configured(identity_env, omit_id_nbf=True)
+    with TestClient(app, base_url="https://app.example.test") as client:
+        state = begin(client, context)
+        callback_result = callback(client, state)
+        assert callback_result.status_code == 200
+        assert client.get("/api/v1/me").json()["user_id"] == "alice"
+        assert len(attempts) == 1
+
+
+def test_oidc_id_token_rejects_future_not_before(identity_env):
+    app, context, attempts = configured(identity_env,
+        token_changes={"nbf": int(time.time()) + 900})
+    with TestClient(app, base_url="https://app.example.test") as client:
+        state = begin(client, context)
+        assert callback(client, state).status_code == 401
+        assert client.get("/api/v1/me").status_code == 401
+        assert len(attempts) == 1
